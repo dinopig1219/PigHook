@@ -8,8 +8,7 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-import dalvik.system.DexClassLoader;
-import dalvik.system.PathClassLoader;
+import dalvik.system.BaseDexClassLoader;
 import io.github.libxposed.api.XposedModule;
 
 final class IslandWhitelist {
@@ -36,30 +35,21 @@ final class IslandWhitelist {
     }
 
     private static void hookClassLoaderConstructors(XposedModule module, FeatureSwitches features) {
-        Class<?>[] types = {
-                dalvik.system.BaseDexClassLoader.class,
-                PathClassLoader.class,
-                DexClassLoader.class,
-        };
+        try {
+            for (Constructor<?> constructor : BaseDexClassLoader.class.getDeclaredConstructors()) {
+                module.hook(constructor).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object self = chain.getThisObject();
 
-        for (Class<?> type : types) {
-            try {
-                for (Constructor<?> constructor : type.getDeclaredConstructors()) {
-                    module.hook(constructor).intercept(chain -> {
-                        Object result = chain.proceed();
-                        Object self = chain.getThisObject();
+                    if (self instanceof ClassLoader) {
+                        tryHook(module, (ClassLoader) self, features);
+                    }
 
-                        if (self instanceof ClassLoader) {
-                            tryHook(module, (ClassLoader) self, features);
-                        }
-
-                        return result;
-                    });
-                }
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG,
-                        "hook " + type.getSimpleName() + " constructors failed", t);
+                    return result;
+                });
             }
+        } catch (Throwable t) {
+            module.log(Log.WARN, TAG, "hook classloader constructors failed", t);
         }
     }
 
@@ -88,9 +78,7 @@ final class IslandWhitelist {
             if (clazz != null && HOOKED.add(clazz)) {
                 boolean focus = hookReturnTrue(module, clazz, "canShowFocus", features);
                 boolean custom = hookReturnTrue(module, clazz, "canCustomFocus", features);
-                boolean miniWindow =
-                        hookReturnTrue(module, clazz, "mediaIslandSupportMiniWindow", features);
-                settingsHooked = focus || custom || miniWindow;
+                settingsHooked = focus || custom;
             }
         }
     }
