@@ -17,6 +17,8 @@
     <string name="feature_section_title">SystemUI</string>
     <string name="feature_island_whitelist">Remove HyperIsland whitelist</string>
     <string name="feature_island_whitelist_summary">Let every app show focus notifications on the HyperIsland</string>
+    <string name="feature_island_media_whitelist">Remove HyperIsland media mini window whitelist</string>
+    <string name="feature_island_media_whitelist_summary">Let any media app open in a mini window from the HyperIsland</string>
     <string name="feature_media_action">Remove media custom action buttons whitelist</string>
     <string name="feature_media_action_summary">Enable custom buttons to appear in blacklisted media apps</string>
     <string name="feature_notif_count">Custom notification icon count</string>

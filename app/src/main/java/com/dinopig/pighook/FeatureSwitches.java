@@ -15,6 +15,7 @@ final class FeatureSwitches {
     private final List<Runnable> callbacks = new CopyOnWriteArrayList<>();
 
     private volatile boolean islandWhitelist = false;
+    private volatile boolean islandMediaWhitelist = false;
     private volatile boolean notifWhitelist = false;
     private volatile boolean suppressFold = false;
     private volatile boolean mediaAction = false;
@@ -35,6 +36,10 @@ final class FeatureSwitches {
 
     boolean isIslandWhitelistEnabled() {
         return islandWhitelist;
+    }
+
+    boolean isIslandMediaWhitelistEnabled() {
+        return islandMediaWhitelist;
     }
 
     boolean isNotifWhitelistEnabled() {
@@ -76,6 +81,11 @@ final class FeatureSwitches {
 
         islandWhitelist = preferences.getBoolean(
                 FeatureKeys.ISLAND_WHITELIST,
+                false
+        );
+
+        islandMediaWhitelist = preferences.getBoolean(
+                FeatureKeys.ISLAND_MEDIA_WHITELIST,
                 false
         );
 

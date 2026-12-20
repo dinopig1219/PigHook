@@ -91,6 +91,7 @@ final class IslandWhitelist {
                 boolean custom = hookReturnTrue(
                         module, clazz, "canCustomFocus", null, features
                 );
+                hookMediaMiniWindow(module, clazz, features);
                 settingsHooked = focus || custom;
             }
         }
@@ -134,6 +135,48 @@ final class IslandWhitelist {
         log(module, Log.INFO, "hooked " + clazz.getName() + "." + methodName);
 
         return true;
+    }
+
+    private static void hookMediaMiniWindow(
+            XposedModule module,
+            Class<?> clazz,
+            FeatureSwitches features
+    ) {
+        Method target = findPlainMethod(clazz, "mediaIslandSupportMiniWindow");
+
+        if (target == null) {
+            log(module, Log.WARN,
+                    "method not found: " + clazz.getName() + ".mediaIslandSupportMiniWindow");
+            return;
+        }
+
+        try {
+            module.hook(target).intercept(chain -> {
+                if (!features.isIslandMediaWhitelistEnabled()) {
+                    return chain.proceed();
+                }
+
+                return Boolean.TRUE;
+            });
+        } catch (Throwable t) {
+            log(module, Log.ERROR,
+                    "hook " + clazz.getName() + ".mediaIslandSupportMiniWindow failed", t);
+            return;
+        }
+
+        log(module, Log.INFO, "hooked " + clazz.getName() + ".mediaIslandSupportMiniWindow");
+    }
+
+    private static Method findPlainMethod(Class<?> clazz, String methodName) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (methodName.equals(method.getName())) {
+                    return method;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static Method findMethod(Class<?> clazz, String methodName, Class<?>[] parameters) {

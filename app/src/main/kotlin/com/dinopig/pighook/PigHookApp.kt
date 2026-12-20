@@ -193,6 +193,20 @@ private fun PigHookMain(
                                 )
 
                                 SwitchPreference(
+                                    title = stringResource(R.string.feature_island_media_whitelist),
+                                    summary = stringResource(R.string.feature_island_media_whitelist_summary),
+                                    checked = featureSettings.islandMediaWhitelist,
+                                    onCheckedChange = { checked ->
+                                        updateFeature(
+                                            key = FeatureKeys.ISLAND_MEDIA_WHITELIST,
+                                            value = checked,
+                                        ) {
+                                            it.copy(islandMediaWhitelist = checked)
+                                        }
+                                    },
+                                )
+
+                                SwitchPreference(
                                     title = stringResource(R.string.feature_notif_whitelist),
                                     summary = stringResource(R.string.feature_notif_whitelist_summary),
                                     checked = featureSettings.notifWhitelist,
