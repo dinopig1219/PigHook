@@ -19,6 +19,8 @@ final class NotifLayoutRank {
 
     private static final String TAG = "PigHook";
 
+    private static final String NAME = "NotifLayoutRank: ";
+
     private static final String N = "com.android.systemui.statusbar.notification.";
 
     private static final String KEY_TAIL = "miui.showAtTail";
@@ -43,13 +45,13 @@ final class NotifLayoutRank {
         try {
             hookSectioner(module, classLoader, features);
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "hook notification sectioner failed", t);
+            module.log(Log.WARN, TAG, NAME + "hook notification sectioner failed", t);
         }
 
         try {
             hookComparator(module, classLoader, features);
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "hook notification comparator failed", t);
+            module.log(Log.WARN, TAG, NAME + "hook notification comparator failed", t);
         }
     }
 
@@ -65,7 +67,7 @@ final class NotifLayoutRank {
                 N + "collection.coordinator.ConversationCoordinator");
 
         if (sectioner == null || coordinator == null) {
-            module.log(Log.WARN, TAG, "notification sectioner classes not found");
+            module.log(Log.WARN, TAG, NAME + "notification sectioner classes not found");
             return;
         }
 
@@ -74,7 +76,7 @@ final class NotifLayoutRank {
         Method peopleType = findMethod(coordinator, "getPeopleType", 1);
 
         if (typeField == null || coordinatorField == null || peopleType == null) {
-            module.log(Log.WARN, TAG, "notification sectioner fields not found");
+            module.log(Log.WARN, TAG, NAME + "notification sectioner fields not found");
             return;
         }
 
@@ -117,7 +119,7 @@ final class NotifLayoutRank {
 
                         RANKS.put(entry, new int[]{priority, people});
                     } catch (Throwable t) {
-                        module.log(Log.WARN, TAG, "tag notification entry failed", t);
+                        module.log(Log.WARN, TAG, NAME + "tag notification entry failed", t);
                     }
 
                     return Boolean.FALSE;
@@ -125,11 +127,11 @@ final class NotifLayoutRank {
 
                 hooked++;
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook " + method.getName() + " failed", t);
+                module.log(Log.WARN, TAG, NAME + "hook " + method.getName() + " failed", t);
             }
         }
 
-        module.log(Log.INFO, TAG, "hooked " + hooked
+        module.log(Log.INFO, TAG, NAME + "hooked " + hooked
                 + " conversation section checks in " + sectioner.getName());
     }
 
@@ -142,7 +144,7 @@ final class NotifLayoutRank {
                 N + "collection.legacy.NotificationRankingManagerInjectorImplKt$miuiRankingComparator$1");
 
         if (comparator == null) {
-            module.log(Log.WARN, TAG, "notification ranking comparator not found");
+            module.log(Log.WARN, TAG, NAME + "notification ranking comparator not found");
             return;
         }
 
@@ -163,18 +165,18 @@ final class NotifLayoutRank {
                     try {
                         return compare(features, chain.getArg(0), chain.getArg(1));
                     } catch (Throwable t) {
-                        module.log(Log.WARN, TAG, "compare failed, using original", t);
+                        module.log(Log.WARN, TAG, NAME + "compare failed, using original", t);
                         return chain.proceed();
                     }
                 });
 
                 hooked++;
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook compare failed", t);
+                module.log(Log.WARN, TAG, NAME + "hook compare failed", t);
             }
         }
 
-        module.log(Log.INFO, TAG, "hooked " + hooked
+        module.log(Log.INFO, TAG, NAME + "hooked " + hooked
                 + " notification ranking comparators in " + comparator.getName());
     }
 

@@ -14,6 +14,8 @@ final class MediaAction {
 
     private static final String TAG = "PigHook";
 
+    private static final String NAME = "MediaAction: ";
+
     private static final String CLASS_NAME =
             "com.miui.systemui.notification.NotificationSettingsManager";
 
@@ -40,7 +42,7 @@ final class MediaAction {
         Class<?> clazz = findClass(classLoader);
 
         if (clazz == null) {
-            module.log(Log.WARN, TAG, "media action class not found: " + CLASS_NAME);
+            log(module, Log.WARN, "class not found: " + CLASS_NAME);
             return;
         }
 
@@ -50,15 +52,17 @@ final class MediaAction {
             fields[i] = findField(clazz, FIELD_NAMES[i]);
 
             if (fields[i] == null) {
-                module.log(Log.WARN, TAG, "media action field not found: " + FIELD_NAMES[i]);
+                log(module, Log.WARN, "field not found: " + FIELD_NAMES[i]);
             }
         }
 
         int hooked = 0;
 
-        for (Constructor<?> constructor : clazz.getDeclaredConstructors()) {
+        Constructor<?>[] constructors = clazz.getDeclaredConstructors();
+
+        if (constructors.length > 0) {
             try {
-                module.hook(constructor).intercept(chain -> {
+                module.hook(constructors[0]).intercept(chain -> {
                     Object result = chain.proceed();
                     clear(module, features, chain.getThisObject(), fields);
                     return result;
@@ -66,12 +70,15 @@ final class MediaAction {
 
                 hooked++;
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook constructor failed", t);
+                log(module, Log.WARN, "hook constructor failed", t);
             }
         }
 
-        for (Method method : clazz.getDeclaredMethods()) {
-            if (!isTarget(method.getName())) {
+        for (String methodName : METHOD_NAMES) {
+            Method method = findMethod(clazz, methodName);
+
+            if (method == null) {
+                log(module, Log.WARN, "method not found: " + methodName);
                 continue;
             }
 
@@ -84,34 +91,32 @@ final class MediaAction {
 
                 hooked++;
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook " + method.getName() + " failed", t);
+                log(module, Log.WARN, "hook " + methodName + " failed", t);
             }
         }
 
-        module.log(Log.INFO, TAG, "hooked " + hooked
-                + " media action targets in " + CLASS_NAME);
+        log(module, Log.INFO, "hooked " + hooked + " targets in " + CLASS_NAME);
     }
 
-    private static boolean isTarget(String name) {
-        for (String target : METHOD_NAMES) {
-            if (target.equals(name)) {
-                return true;
+    private static Method findMethod(Class<?> clazz, String name) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (name.equals(method.getName())) {
+                    return method;
+                }
             }
         }
 
-        return false;
+        return null;
     }
 
     private static Field findField(Class<?> clazz, String name) {
-        Class<?> type = clazz;
-
-        while (type != null) {
-            try {
-                Field field = type.getDeclaredField(name);
-                field.setAccessible(true);
-                return field;
-            } catch (Throwable ignored) {
-                type = type.getSuperclass();
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (name.equals(field.getName())) {
+                    field.setAccessible(true);
+                    return field;
+                }
             }
         }
 
@@ -161,15 +166,26 @@ final class MediaAction {
                 cleared++;
                 detail.append(field.getName()).append('(').append(before).append(") ");
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "clear " + field.getName() + " failed", t);
+                log(module, Log.WARN, "clear " + field.getName() + " failed", t);
             }
         }
 
         if (cleared > 0 && !reported) {
             reported = true;
-            module.log(Log.INFO, TAG, "cleared " + cleared
-                    + " hidden custom action lists in " + target.getClass().getName()
-                    + ": " + detail.toString().trim());
+            log(module, Log.INFO, "cleared " + cleared + " lists in "
+                    + target.getClass().getName() + ": " + detail.toString().trim());
+        }
+    }
+
+    private static void log(XposedModule module, int priority, String message) {
+        log(module, priority, message, null);
+    }
+
+    private static void log(XposedModule module, int priority, String message, Throwable t) {
+        if (t == null) {
+            module.log(priority, TAG, NAME + message);
+        } else {
+            module.log(priority, TAG, NAME + message, t);
         }
     }
 }

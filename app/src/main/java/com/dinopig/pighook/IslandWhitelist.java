@@ -4,6 +4,7 @@ import android.util.Log;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -14,6 +15,8 @@ import io.github.libxposed.api.XposedModule;
 final class IslandWhitelist {
 
     private static final String TAG = "PigHook";
+
+    private static final String NAME = "IslandWhitelist: ";
 
     private static final String CLS_SIGNATURE_CHECKER =
             "miui.systemui.notification.focus.SignatureChecker";
@@ -49,7 +52,7 @@ final class IslandWhitelist {
                 });
             }
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "hook classloader constructors failed", t);
+            log(module, Log.WARN, "hook classloader constructors failed", t);
         }
     }
 
@@ -69,15 +72,25 @@ final class IslandWhitelist {
         if (!signatureHooked) {
             Class<?> clazz = findClass(CLS_SIGNATURE_CHECKER, classLoader);
             if (clazz != null && HOOKED.add(clazz)) {
-                signatureHooked = hookReturnTrue(module, clazz, "checkSignatures", features);
+                signatureHooked = hookReturnTrue(
+                        module,
+                        clazz,
+                        "checkSignatures",
+                        new Class<?>[]{String.class},
+                        features
+                );
             }
         }
 
         if (!settingsHooked) {
             Class<?> clazz = findClass(CLS_SETTINGS_MANAGER, classLoader);
             if (clazz != null && HOOKED.add(clazz)) {
-                boolean focus = hookReturnTrue(module, clazz, "canShowFocus", features);
-                boolean custom = hookReturnTrue(module, clazz, "canCustomFocus", features);
+                boolean focus = hookReturnTrue(
+                        module, clazz, "canShowFocus", null, features
+                );
+                boolean custom = hookReturnTrue(
+                        module, clazz, "canCustomFocus", null, features
+                );
                 settingsHooked = focus || custom;
             }
         }
@@ -95,64 +108,67 @@ final class IslandWhitelist {
             XposedModule module,
             Class<?> clazz,
             String methodName,
+            Class<?>[] parameters,
             FeatureSwitches features
     ) {
-        int hooked = 0;
+        Method target = findMethod(clazz, methodName, parameters);
+
+        if (target == null) {
+            log(module, Log.WARN, "method not found: " + clazz.getName() + "." + methodName);
+            return false;
+        }
 
         try {
-            for (Method method : clazz.getDeclaredMethods()) {
-                if (!method.getName().equals(methodName)) {
+            module.hook(target).intercept(chain -> {
+                if (!features.isIslandWhitelistEnabled()) {
+                    return chain.proceed();
+                }
+
+                return Boolean.TRUE;
+            });
+        } catch (Throwable t) {
+            log(module, Log.ERROR, "hook " + clazz.getName() + "." + methodName + " failed", t);
+            return false;
+        }
+
+        log(module, Log.INFO, "hooked " + clazz.getName() + "." + methodName);
+
+        return true;
+    }
+
+    private static Method findMethod(Class<?> clazz, String methodName, Class<?>[] parameters) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!methodName.equals(method.getName())) {
                     continue;
                 }
 
                 Class<?> returnType = method.getReturnType();
+
                 if (returnType != boolean.class && returnType != Boolean.class) {
-                    module.log(Log.WARN, TAG, clazz.getSimpleName() + "." + methodName
-                            + " skipped, return type " + returnType.getName());
                     continue;
                 }
 
-                module.hook(method).intercept(chain -> {
-                    if (!features.isIslandWhitelistEnabled()) {
-                        return chain.proceed();
-                    }
-                    return Boolean.TRUE;
-                });
+                if (parameters != null && !Arrays.equals(method.getParameterTypes(), parameters)) {
+                    continue;
+                }
 
-                hooked++;
+                return method;
             }
-        } catch (Throwable t) {
-            module.log(Log.ERROR, TAG,
-                    "hook " + clazz.getName() + "." + methodName + " failed", t);
-            return hooked > 0;
         }
 
-        if (hooked > 0) {
-            module.log(Log.INFO, TAG,
-                    "hooked " + clazz.getName() + "." + methodName + " x" + hooked);
-        } else {
-            module.log(Log.WARN, TAG, "method not found: " + clazz.getName() + "." + methodName
-                    + " | declared: " + describeMethods(clazz));
-        }
-
-        return hooked > 0;
+        return null;
     }
 
-    private static String describeMethods(Class<?> clazz) {
-        StringBuilder builder = new StringBuilder();
+    private static void log(XposedModule module, int priority, String message) {
+        log(module, priority, message, null);
+    }
 
-        try {
-            for (Method method : clazz.getDeclaredMethods()) {
-                if (builder.length() > 600) {
-                    builder.append("...");
-                    break;
-                }
-                builder.append(method.getName()).append(',');
-            }
-        } catch (Throwable t) {
-            builder.append("<error ").append(t).append('>');
+    private static void log(XposedModule module, int priority, String message, Throwable t) {
+        if (t == null) {
+            module.log(priority, TAG, NAME + message);
+        } else {
+            module.log(priority, TAG, NAME + message, t);
         }
-
-        return builder.toString();
     }
 }

@@ -6,19 +6,19 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import dalvik.system.PathClassLoader;
+import dalvik.system.BaseDexClassLoader;
 import io.github.libxposed.api.XposedModule;
 
 final class NotifWhitelist {
 
     private static final String TAG = "PigHook";
 
-    private static final String FIELD_NAME = "USE_WHITE_LISTS";
+    private static final String NAME = "NotifWhitelist: ";
 
-    private static final String[] CLASS_NAMES = {
-            "com.miui.systemui.notification.NotificationSettingsManager",
-            "miui.systemui.notification.NotificationSettingsManager",
-    };
+    private static final String CLASS_NAME =
+            "com.miui.systemui.notification.NotificationSettingsManager";
+
+    private static final String FIELD_NAME = "USE_WHITE_LISTS";
 
     private static volatile XposedModule module;
 
@@ -51,29 +51,21 @@ final class NotifWhitelist {
     }
 
     private static void hookClassLoaderConstructors() {
-        Class<?>[] types = {
-                dalvik.system.BaseDexClassLoader.class,
-                PathClassLoader.class,
-                dalvik.system.DexClassLoader.class,
-        };
+        try {
+            for (Constructor<?> constructor : BaseDexClassLoader.class.getDeclaredConstructors()) {
+                module.hook(constructor).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object self = chain.getThisObject();
 
-        for (Class<?> type : types) {
-            try {
-                for (Constructor<?> constructor : type.getDeclaredConstructors()) {
-                    module.hook(constructor).intercept(chain -> {
-                        Object result = chain.proceed();
-                        Object self = chain.getThisObject();
+                    if (!installed && self instanceof ClassLoader) {
+                        tryHook((ClassLoader) self);
+                    }
 
-                        if (!installed && self instanceof ClassLoader) {
-                            tryHook((ClassLoader) self);
-                        }
-
-                        return result;
-                    });
-                }
-            } catch (Throwable t) {
-                log(Log.WARN, "hook " + type.getSimpleName() + " constructors failed", t);
+                    return result;
+                });
             }
+        } catch (Throwable t) {
+            log(Log.WARN, "hook classloader constructors failed", t);
         }
     }
 
@@ -82,20 +74,16 @@ final class NotifWhitelist {
             return;
         }
 
-        for (String name : CLASS_NAMES) {
-            Class<?> clazz = findClass(name, classLoader);
+        Class<?> clazz = findClass(classLoader);
 
-            if (clazz == null) {
-                continue;
-            }
-
+        if (clazz != null) {
             register(clazz);
         }
     }
 
-    private static Class<?> findClass(String name, ClassLoader classLoader) {
+    private static Class<?> findClass(ClassLoader classLoader) {
         try {
-            return Class.forName(name, true, classLoader);
+            return Class.forName(CLASS_NAME, true, classLoader);
         } catch (Throwable ignored) {
             return null;
         }
@@ -191,9 +179,9 @@ final class NotifWhitelist {
         }
 
         if (t == null) {
-            m.log(priority, TAG, message);
+            m.log(priority, TAG, NAME + message);
         } else {
-            m.log(priority, TAG, message, t);
+            m.log(priority, TAG, NAME + message, t);
         }
     }
 }

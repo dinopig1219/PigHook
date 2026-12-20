@@ -13,6 +13,8 @@ final class SuppressFold {
 
     private static final String TAG = "PigHook";
 
+    private static final String NAME = "SuppressFold: ";
+
     private static final String CLS_FOLD_COORDINATOR =
             "com.android.systemui.statusbar.notification.collection.coordinator.FoldCoordinator";
 
@@ -41,41 +43,30 @@ final class SuppressFold {
             Class<?> clazz = findClass(target[0], classLoader);
 
             if (clazz == null) {
-                module.log(Log.WARN, TAG, "suppress fold class not found: " + target[0]);
+                log(module, Log.WARN, "class not found: " + target[0]);
                 continue;
             }
 
-            int hooked = 0;
+            Method method = findBooleanMethod(clazz, target[1]);
 
-            for (Method method : clazz.getDeclaredMethods()) {
-                if (!target[1].equals(method.getName())) {
-                    continue;
-                }
-
-                Class<?> returnType = method.getReturnType();
-
-                if (returnType != boolean.class && returnType != Boolean.class) {
-                    continue;
-                }
-
-                try {
-                    module.hook(method).intercept(chain -> {
-                        if (features.isSuppressFoldEnabled()) {
-                            return Boolean.TRUE;
-                        }
-
-                        return chain.proceed();
-                    });
-
-                    hooked++;
-                } catch (Throwable t) {
-                    module.log(Log.WARN, TAG, "hook " + target[0]
-                            + "#" + target[1] + " failed", t);
-                }
+            if (method == null) {
+                log(module, Log.WARN, "method not found: " + target[0] + "#" + target[1]);
+                continue;
             }
 
-            module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
-                    + " suppress fold targets in " + target[0]);
+            try {
+                module.hook(method).intercept(chain -> {
+                    if (features.isSuppressFoldEnabled()) {
+                        return Boolean.TRUE;
+                    }
+
+                    return chain.proceed();
+                });
+
+                log(module, Log.INFO, "hooked " + target[0] + "#" + target[1]);
+            } catch (Throwable t) {
+                log(module, Log.WARN, "hook " + target[0] + "#" + target[1] + " failed", t);
+            }
         }
 
         hookFoldCoordinator(module, classLoader, features);
@@ -89,7 +80,7 @@ final class SuppressFold {
         Class<?> clazz = findClass(CLS_FOLD_COORDINATOR, classLoader);
 
         if (clazz == null) {
-            module.log(Log.WARN, TAG, "suppress fold class not found: " + CLS_FOLD_COORDINATOR);
+            log(module, Log.WARN, "class not found: " + CLS_FOLD_COORDINATOR);
             return;
         }
 
@@ -97,7 +88,7 @@ final class SuppressFold {
         Method attach = findMethod(clazz, "attach");
 
         if (contextField == null || attach == null) {
-            module.log(Log.WARN, TAG, "suppress fold needs "
+            log(module, Log.WARN, "needs "
                     + (contextField == null ? "field context " : "")
                     + (attach == null ? "method attach " : "")
                     + "in " + CLS_FOLD_COORDINATOR);
@@ -118,9 +109,9 @@ final class SuppressFold {
                 return chain.proceed();
             });
 
-            module.log(Log.INFO, TAG, "hooked " + CLS_FOLD_COORDINATOR + ".attach");
+            log(module, Log.INFO, "hooked " + CLS_FOLD_COORDINATOR + ".attach");
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "hook " + CLS_FOLD_COORDINATOR + ".attach failed", t);
+            log(module, Log.WARN, "hook " + CLS_FOLD_COORDINATOR + ".attach failed", t);
         }
     }
 
@@ -140,20 +131,36 @@ final class SuppressFold {
             }
 
             manager.cancel(ENTRANCE_TAG, ENTRANCE_TAG.hashCode());
-            module.log(Log.INFO, TAG, "cancelled folded notification " + ENTRANCE_TAG);
+            log(module, Log.INFO, "cancelled " + ENTRANCE_TAG);
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "cancel folded notification failed", t);
+            log(module, Log.WARN, "cancel " + ENTRANCE_TAG + " failed", t);
         }
     }
 
-    private static Field findField(Class<?> clazz, String name) {
-        Class<?> type = clazz;
+    private static Method findBooleanMethod(Class<?> clazz, String name) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!name.equals(method.getName())) {
+                    continue;
+                }
 
-        while (type != null) {
-            try {
-                return type.getDeclaredField(name);
-            } catch (Throwable ignored) {
-                type = type.getSuperclass();
+                Class<?> returnType = method.getReturnType();
+
+                if (returnType == boolean.class || returnType == Boolean.class) {
+                    return method;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static Field findField(Class<?> clazz, String name) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (name.equals(field.getName())) {
+                    return field;
+                }
             }
         }
 
@@ -161,16 +168,12 @@ final class SuppressFold {
     }
 
     private static Method findMethod(Class<?> clazz, String name) {
-        Class<?> type = clazz;
-
-        while (type != null) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
             for (Method method : type.getDeclaredMethods()) {
                 if (name.equals(method.getName())) {
                     return method;
                 }
             }
-
-            type = type.getSuperclass();
         }
 
         return null;
@@ -181,6 +184,18 @@ final class SuppressFold {
             return Class.forName(name, false, classLoader);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static void log(XposedModule module, int priority, String message) {
+        log(module, priority, message, null);
+    }
+
+    private static void log(XposedModule module, int priority, String message, Throwable t) {
+        if (t == null) {
+            module.log(priority, TAG, NAME + message);
+        } else {
+            module.log(priority, TAG, NAME + message, t);
         }
     }
 }

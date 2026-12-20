@@ -15,6 +15,8 @@ final class NotifIconCount {
 
     private static final String TAG = "PigHook";
 
+    private static final String NAME = "NotifIconCount: ";
+
     private static final String OBSERVER_CLASS =
             "com.android.systemui.statusbar.policy.NotificationIconObserver";
 
@@ -56,14 +58,14 @@ final class NotifIconCount {
         Class<?> observer = findClass(OBSERVER_CLASS, classLoader);
 
         if (observer == null) {
-            module.log(Log.WARN, TAG, "class not found: " + OBSERVER_CLASS);
+            log(module, Log.WARN, "class not found: " + OBSERVER_CLASS);
             return;
         }
 
         Field field = findField(observer, FIELD_REGION_FLOW);
 
         if (field == null) {
-            module.log(Log.WARN, TAG, "field not found: " + FIELD_REGION_FLOW);
+            log(module, Log.WARN, "field not found: " + FIELD_REGION_FLOW);
             return;
         }
 
@@ -72,46 +74,44 @@ final class NotifIconCount {
         } catch (Throwable ignored) {
         }
 
-        int hooked = 0;
+        Constructor<?>[] constructors = observer.getDeclaredConstructors();
 
-        for (Constructor<?> constructor : observer.getDeclaredConstructors()) {
+        if (constructors.length > 0) {
             try {
-                module.hook(constructor).intercept(chain -> {
+                module.hook(constructors[0]).intercept(chain -> {
                     Object result = chain.proceed();
                     captureRegionFlow(module, field, chain.getThisObject());
                     return result;
                 });
 
-                hooked++;
+                log(module, Log.INFO, "hooked " + OBSERVER_CLASS + " constructor");
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook observer constructor failed", t);
+                log(module, Log.WARN, "hook observer constructor failed", t);
             }
         }
 
         Method changed = findRegionChanged(observer);
 
-        if (changed != null) {
-            try {
-                module.hook(changed).intercept(chain -> {
-                    List<Object> args = chain.getArgs();
-
-                    if (!args.isEmpty() && args.get(0) instanceof String) {
-                        region = (String) args.get(0);
-                    }
-
-                    return chain.proceed();
-                });
-
-                hooked++;
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook " + METHOD_REGION_CHANGED + " failed", t);
-            }
-        } else {
-            module.log(Log.WARN, TAG, "method not found: " + METHOD_REGION_CHANGED);
+        if (changed == null) {
+            log(module, Log.WARN, "method not found: " + METHOD_REGION_CHANGED);
+            return;
         }
 
-        module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
-                + " observer targets in " + OBSERVER_CLASS);
+        try {
+            module.hook(changed).intercept(chain -> {
+                List<Object> args = chain.getArgs();
+
+                if (!args.isEmpty() && args.get(0) instanceof String) {
+                    region = (String) args.get(0);
+                }
+
+                return chain.proceed();
+            });
+
+            log(module, Log.INFO, "hooked " + OBSERVER_CLASS + "." + METHOD_REGION_CHANGED);
+        } catch (Throwable t) {
+            log(module, Log.WARN, "hook " + METHOD_REGION_CHANGED + " failed", t);
+        }
     }
 
     private static void hookTransform(
@@ -122,37 +122,33 @@ final class NotifIconCount {
         Class<?> lambda = findClass(LAMBDA_CLASS, classLoader);
 
         if (lambda == null) {
-            module.log(Log.WARN, TAG, "class not found: " + LAMBDA_CLASS);
+            log(module, Log.WARN, "class not found: " + LAMBDA_CLASS);
             return;
         }
 
-        int hooked = 0;
+        Method target = findInvoke(lambda);
 
-        for (Method method : lambda.getDeclaredMethods()) {
-            if (!"invoke".equals(method.getName()) || method.getParameterTypes().length < 1) {
-                continue;
-            }
-
-            try {
-                module.hook(method).intercept(chain -> {
-                    List<Object> args = chain.getArgs();
-                    Object[] copy = args.toArray();
-
-                    if (features.isNotifCountEnabled()) {
-                        copy[0] = features.getNotifCount();
-                    }
-
-                    return chain.proceed(copy);
-                });
-
-                hooked++;
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook " + method.getName() + " failed", t);
-            }
+        if (target == null) {
+            log(module, Log.WARN, "method not found: invoke in " + LAMBDA_CLASS);
+            return;
         }
 
-        module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
-                + " max icon transform methods in " + LAMBDA_CLASS);
+        try {
+            module.hook(target).intercept(chain -> {
+                List<Object> args = chain.getArgs();
+                Object[] copy = args.toArray();
+
+                if (features.isNotifCountEnabled()) {
+                    copy[0] = features.getNotifCount();
+                }
+
+                return chain.proceed(copy);
+            });
+
+            log(module, Log.INFO, "hooked " + LAMBDA_CLASS + ".invoke");
+        } catch (Throwable t) {
+            log(module, Log.WARN, "hook " + LAMBDA_CLASS + ".invoke failed", t);
+        }
     }
 
     private static void captureRegionFlow(XposedModule module, Field field, Object target) {
@@ -175,10 +171,9 @@ final class NotifIconCount {
                 region = (String) value;
             }
 
-            module.log(Log.INFO, TAG, "captured " + FIELD_REGION_FLOW
-                    + " with region " + region);
+            log(module, Log.INFO, "captured " + FIELD_REGION_FLOW + " with region " + region);
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "read " + FIELD_REGION_FLOW + " failed", t);
+            log(module, Log.WARN, "read " + FIELD_REGION_FLOW + " failed", t);
         }
     }
 
@@ -208,6 +203,16 @@ final class NotifIconCount {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static Method findInvoke(Class<?> clazz) {
+        for (Method method : clazz.getDeclaredMethods()) {
+            if ("invoke".equals(method.getName()) && method.getParameterTypes().length > 0) {
+                return method;
+            }
+        }
+
+        return null;
     }
 
     private static Method findRegionChanged(Class<?> clazz) {
@@ -245,6 +250,18 @@ final class NotifIconCount {
             return Class.forName(name, false, classLoader);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static void log(XposedModule module, int priority, String message) {
+        log(module, priority, message, null);
+    }
+
+    private static void log(XposedModule module, int priority, String message, Throwable t) {
+        if (t == null) {
+            module.log(priority, TAG, NAME + message);
+        } else {
+            module.log(priority, TAG, NAME + message, t);
         }
     }
 }
