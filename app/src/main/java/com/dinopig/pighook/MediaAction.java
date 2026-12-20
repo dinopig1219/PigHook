@@ -1,35 +1,42 @@
 package com.dinopig.pighook;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Collection;
+import java.util.List;
 
 import io.github.libxposed.api.XposedModule;
 
-final class MediaAction {
+final class NotifIconCount {
 
     private static final String TAG = "PigHook";
 
-    private static final String CLASS_NAME =
-            "com.miui.systemui.notification.NotificationSettingsManager";
+    private static final String OBSERVER_CLASS =
+            "com.android.systemui.statusbar.policy.NotificationIconObserver";
 
-    private static final String[] FIELD_NAMES = {
-            "mHiddenCustomActionsList",
-            "mHiddenCustomActionsListLocal",
-    };
+    private static final String LAMBDA_CLASS = OBSERVER_CLASS + "$maxIconFlow$1";
 
-    private static final String[] METHOD_NAMES = {
-            "onCloudDataUpdated",
-            "onLocalDataUsed",
-    };
+    private static final String FIELD_REGION_FLOW = "regionFlow";
 
-    private static volatile boolean reported = false;
+    private static final String METHOD_REGION_CHANGED = "onRegionChanged";
 
-    private MediaAction() {
+    private static final String TASK_TAG = "NotificationMaxNumber";
+
+    private static final String INVALID_REGION = "invalid";
+
+    private static final long HEARTBEAT_DELAY = 500L;
+
+    private static volatile Object regionFlow;
+
+    private static volatile String region = "";
+
+    private static Handler handler;
+
+    private NotifIconCount() {
     }
 
     static void install(XposedModule module, ClassLoader classLoader, FeatureSwitches features) {
@@ -37,49 +44,105 @@ final class MediaAction {
             return;
         }
 
-        Class<?> clazz = findClass(classLoader);
+        handler = new Handler(Looper.getMainLooper());
 
-        if (clazz == null) {
-            module.log(Log.WARN, TAG, "media action class not found: " + CLASS_NAME);
+        hookObserver(module, classLoader);
+        hookTransform(module, classLoader, features);
+
+        features.addListener(NotifIconCount::heartbeat);
+    }
+
+    private static void hookObserver(XposedModule module, ClassLoader classLoader) {
+        Class<?> observer = findClass(OBSERVER_CLASS, classLoader);
+
+        if (observer == null) {
+            module.log(Log.WARN, TAG, "class not found: " + OBSERVER_CLASS);
             return;
         }
 
-        Field[] fields = new Field[FIELD_NAMES.length];
+        Field field = findField(observer, FIELD_REGION_FLOW);
 
-        for (int i = 0; i < FIELD_NAMES.length; i++) {
-            fields[i] = findField(clazz, FIELD_NAMES[i]);
+        if (field == null) {
+            module.log(Log.WARN, TAG, "field not found: " + FIELD_REGION_FLOW);
+            return;
+        }
 
-            if (fields[i] == null) {
-                module.log(Log.WARN, TAG, "media action field not found: " + FIELD_NAMES[i]);
-            }
+        try {
+            field.setAccessible(true);
+        } catch (Throwable ignored) {
         }
 
         int hooked = 0;
 
-        for (Constructor<?> constructor : clazz.getDeclaredConstructors()) {
+        for (Constructor<?> constructor : observer.getDeclaredConstructors()) {
             try {
                 module.hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
-                    clear(module, features, chain.getThisObject(), fields);
+                    captureRegionFlow(module, field, chain.getThisObject());
                     return result;
                 });
 
                 hooked++;
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook constructor failed", t);
+                module.log(Log.WARN, TAG, "hook observer constructor failed", t);
             }
         }
 
-        for (Method method : clazz.getDeclaredMethods()) {
-            if (!isTarget(method.getName())) {
+        Method changed = findRegionChanged(observer);
+
+        if (changed != null) {
+            try {
+                module.hook(changed).intercept(chain -> {
+                    List<Object> args = chain.getArgs();
+
+                    if (!args.isEmpty() && args.get(0) instanceof String) {
+                        region = (String) args.get(0);
+                    }
+
+                    return chain.proceed();
+                });
+
+                hooked++;
+            } catch (Throwable t) {
+                module.log(Log.WARN, TAG, "hook " + METHOD_REGION_CHANGED + " failed", t);
+            }
+        } else {
+            module.log(Log.WARN, TAG, "method not found: " + METHOD_REGION_CHANGED);
+        }
+
+        module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
+                + " observer targets in " + OBSERVER_CLASS);
+    }
+
+    private static void hookTransform(
+            XposedModule module,
+            ClassLoader classLoader,
+            FeatureSwitches features
+    ) {
+        Class<?> lambda = findClass(LAMBDA_CLASS, classLoader);
+
+        if (lambda == null) {
+            module.log(Log.WARN, TAG, "class not found: " + LAMBDA_CLASS);
+            return;
+        }
+
+        int hooked = 0;
+
+        for (Method method : lambda.getDeclaredMethods()) {
+            if (!"invoke".equals(method.getName()) || method.getParameterTypes().length < 1) {
                 continue;
             }
 
             try {
                 module.hook(method).intercept(chain -> {
-                    Object result = chain.proceed();
-                    clear(module, features, chain.getThisObject(), fields);
-                    return result;
+                    List<Object> args = chain.getArgs();
+                    Object[] copy = args.toArray();
+
+                    if (features.isNotifCountEnabled()) {
+                        copy[0] = features.getNotifCount();
+                    }
+
+                    return chain.proceed(copy);
                 });
 
                 hooked++;
@@ -88,81 +151,100 @@ final class MediaAction {
             }
         }
 
-        module.log(Log.INFO, TAG, "hooked " + hooked
-                + " media action targets in " + CLASS_NAME);
+        module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
+                + " max icon transform methods in " + LAMBDA_CLASS);
     }
 
-    private static boolean isTarget(String name) {
-        for (String target : METHOD_NAMES) {
-            if (target.equals(name)) {
-                return true;
-            }
+    private static void captureRegionFlow(XposedModule module, Field field, Object target) {
+        if (target == null || regionFlow != null) {
+            return;
         }
 
-        return false;
+        try {
+            Object flow = field.get(target);
+
+            if (flow == null) {
+                return;
+            }
+
+            regionFlow = flow;
+
+            Object value = readValue(flow);
+
+            if (value instanceof String) {
+                region = (String) value;
+            }
+
+            module.log(Log.INFO, TAG, "captured " + FIELD_REGION_FLOW
+                    + " with region " + region);
+        } catch (Throwable t) {
+            module.log(Log.WARN, TAG, "read " + FIELD_REGION_FLOW + " failed", t);
+        }
     }
 
-    private static Field findField(Class<?> clazz, String name) {
-        Class<?> type = clazz;
+    private static void heartbeat() {
+        Object flow = regionFlow;
+        Handler main = handler;
 
-        while (type != null) {
-            try {
-                Field field = type.getDeclaredField(name);
-                field.setAccessible(true);
-                return field;
-            } catch (Throwable ignored) {
-                type = type.getSuperclass();
+        if (flow == null || main == null) {
+            return;
+        }
+
+        main.removeCallbacksAndMessages(TASK_TAG);
+        main.post(() -> setRegion(flow, INVALID_REGION));
+        main.postDelayed(() -> setRegion(flow, region), HEARTBEAT_DELAY);
+    }
+
+    private static void setRegion(Object flow, String value) {
+        try {
+            flow.getClass().getMethod("setValue", Object.class).invoke(flow, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Object readValue(Object flow) {
+        try {
+            return flow.getClass().getMethod("getValue").invoke(flow);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method findRegionChanged(Class<?> clazz) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!METHOD_REGION_CHANGED.equals(method.getName())) {
+                    continue;
+                }
+
+                Class<?>[] parameters = method.getParameterTypes();
+
+                if (parameters.length == 1 && parameters[0] == String.class) {
+                    return method;
+                }
             }
         }
 
         return null;
     }
 
-    private static Class<?> findClass(ClassLoader classLoader) {
-        try {
-            return Class.forName(CLASS_NAME, false, classLoader);
-        } catch (Throwable ignored) {
-            return null;
+    private static Field findField(Class<?> clazz, String name) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (name.equals(field.getName())) {
+                    return field;
+                }
+            }
         }
+
+        return null;
     }
 
-    private static void clear(
-            XposedModule module,
-            FeatureSwitches features,
-            Object target,
-            Field[] fields
-    ) {
-        if (target == null || !features.isMediaActionEnabled()) {
-            return;
-        }
-
-        int cleared = 0;
-
-        for (Field field : fields) {
-            if (field == null) {
-                continue;
-            }
-
-            try {
-                Object value = field.get(target);
-
-                if (value instanceof Collection) {
-                    ((Collection<?>) value).clear();
-                    cleared++;
-                    continue;
-                }
-
-                field.set(target, new ArrayList<>());
-                cleared++;
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "clear " + field.getName() + " failed", t);
-            }
-        }
-
-        if (cleared > 0 && !reported) {
-            reported = true;
-            module.log(Log.INFO, TAG, "cleared " + cleared
-                    + " hidden custom action lists in " + target.getClass().getName());
+    private static Class<?> findClass(String name, ClassLoader classLoader) {
+        try {
+            return Class.forName(name, false, classLoader);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 }
