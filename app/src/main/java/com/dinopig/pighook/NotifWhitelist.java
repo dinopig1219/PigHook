@@ -5,11 +5,7 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Set;
 
-import dalvik.system.DexClassLoader;
 import dalvik.system.PathClassLoader;
 import io.github.libxposed.api.XposedModule;
 
@@ -24,37 +20,41 @@ final class NotifWhitelist {
             "miui.systemui.notification.NotificationSettingsManager",
     };
 
-    private static final String[] GATE_METHODS = {
-            "canFloat",
-            "canLights",
-            "canShowBadge",
-            "canShowOnKeyguard",
-            "canSound",
-            "canVibrate",
-    };
+    private static volatile XposedModule module;
 
-    private static final Set<Class<?>> CLASSES =
-            Collections.newSetFromMap(new IdentityHashMap<Class<?>, Boolean>());
+    private static volatile FeatureSwitches features;
 
-    private static final Set<Class<?>> GATES =
-            Collections.newSetFromMap(new IdentityHashMap<Class<?>, Boolean>());
+    private static volatile boolean installed = false;
+
+    private static volatile Class<?> owner;
+
+    private static volatile Object unsafe;
+
+    private static volatile Method putBoolean;
+
+    private static volatile long offset;
+
+    private static volatile boolean original = true;
 
     private NotifWhitelist() {
     }
 
-    static void install(XposedModule module, ClassLoader classLoader, FeatureSwitches features) {
-        tryHook(module, classLoader, features);
+    static void install(XposedModule xposedModule, ClassLoader classLoader, FeatureSwitches switches) {
+        module = xposedModule;
+        features = switches;
 
-        if (CLASSES.isEmpty()) {
-            hookClassLoaderConstructors(module, features);
+        tryHook(classLoader);
+
+        if (!installed) {
+            hookClassLoaderConstructors();
         }
     }
 
-    private static void hookClassLoaderConstructors(XposedModule module, FeatureSwitches features) {
+    private static void hookClassLoaderConstructors() {
         Class<?>[] types = {
                 dalvik.system.BaseDexClassLoader.class,
                 PathClassLoader.class,
-                DexClassLoader.class,
+                dalvik.system.DexClassLoader.class,
         };
 
         for (Class<?> type : types) {
@@ -64,120 +64,136 @@ final class NotifWhitelist {
                         Object result = chain.proceed();
                         Object self = chain.getThisObject();
 
-                        if (self instanceof ClassLoader) {
-                            tryHook(module, (ClassLoader) self, features);
+                        if (!installed && self instanceof ClassLoader) {
+                            tryHook((ClassLoader) self);
                         }
 
                         return result;
                     });
                 }
             } catch (Throwable t) {
-                module.log(Log.WARN, TAG,
-                        "hook " + type.getSimpleName() + " constructors failed", t);
+                log(Log.WARN, "hook " + type.getSimpleName() + " constructors failed", t);
             }
         }
     }
 
-    private static void tryHook(
-            XposedModule module,
-            ClassLoader classLoader,
-            FeatureSwitches features
-    ) {
-        if (classLoader == null || !CLASSES.isEmpty()) {
+    private static void tryHook(ClassLoader classLoader) {
+        if (installed || classLoader == null) {
             return;
         }
 
         for (String name : CLASS_NAMES) {
             Class<?> clazz = findClass(name, classLoader);
+
             if (clazz == null) {
                 continue;
             }
 
-            register(module, clazz, features);
+            register(clazz);
         }
     }
 
     private static Class<?> findClass(String name, ClassLoader classLoader) {
         try {
-            return Class.forName(name, false, classLoader);
+            return Class.forName(name, true, classLoader);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static void register(
-            XposedModule module,
-            Class<?> clazz,
-            FeatureSwitches features
-    ) {
-        synchronized (CLASSES) {
-            if (!CLASSES.add(clazz)) {
-                return;
-            }
-        }
-
-        module.log(Log.INFO, TAG, "found " + clazz.getName() + " (" + describeField(clazz) + ")");
-
-        hookGates(module, clazz, features);
-    }
-
-    private static String describeField(Class<?> clazz) {
-        try {
-            Field field = clazz.getDeclaredField(FIELD_NAME);
-            field.setAccessible(true);
-            return FIELD_NAME + " = " + field.getBoolean(null);
-        } catch (Throwable ignored) {
-            return FIELD_NAME + " not found";
-        }
-    }
-
-    private static void hookGates(
-            XposedModule module,
-            Class<?> clazz,
-            FeatureSwitches features
-    ) {
-        if (!GATES.add(clazz)) {
+    private static synchronized void register(Class<?> clazz) {
+        if (installed) {
             return;
         }
 
-        int hooked = 0;
+        Field target;
+        long targetOffset;
 
-        for (Method method : clazz.getDeclaredMethods()) {
-            String name = method.getName();
-            boolean wanted = false;
+        try {
+            target = clazz.getDeclaredField(FIELD_NAME);
+            target.setAccessible(true);
 
-            for (String gate : GATE_METHODS) {
-                if (gate.equals(name)) {
-                    wanted = true;
-                    break;
-                }
-            }
+            Method offsetMethod = Field.class.getDeclaredMethod("getOffset");
+            offsetMethod.setAccessible(true);
+            targetOffset = ((Integer) offsetMethod.invoke(target)).longValue();
 
-            if (!wanted) {
-                continue;
-            }
+            Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+            Field theUnsafe = unsafeClass.getDeclaredField("theUnsafe");
+            theUnsafe.setAccessible(true);
 
-            Class<?> returnType = method.getReturnType();
-            if (returnType != boolean.class && returnType != Boolean.class) {
-                continue;
-            }
-
-            try {
-                module.hook(method).intercept(chain -> {
-                    if (features.isNotifWhitelistEnabled()) {
-                        return Boolean.TRUE;
-                    }
-                    return chain.proceed();
-                });
-
-                hooked++;
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG, "hook " + clazz.getSimpleName() + "." + name
-                        + " failed", t);
-            }
+            unsafe = theUnsafe.get(null);
+            putBoolean = unsafeClass.getMethod(
+                    "putBoolean",
+                    Object.class,
+                    long.class,
+                    boolean.class
+            );
+            original = target.getBoolean(null);
+            offset = targetOffset;
+            owner = clazz;
+            installed = true;
+        } catch (Throwable t) {
+            log(Log.WARN, "cannot prepare " + FIELD_NAME, t);
+            return;
         }
 
-        module.log(Log.INFO, TAG, "hooked " + hooked + " notification whitelist checks in "
-                + clazz.getName());
+        log(Log.INFO, "watching " + clazz.getName() + "." + FIELD_NAME
+                + " (original " + original + ", offset " + offset + ")");
+
+        if (features != null) {
+            features.addListener(NotifWhitelist::applyState);
+        }
+
+        applyState();
+    }
+
+    private static void applyState() {
+        FeatureSwitches switches = features;
+        boolean value = original;
+
+        if (switches != null && switches.isNotifWhitelistEnabled()) {
+            value = false;
+        }
+
+        write(value);
+    }
+
+    private static void write(boolean value) {
+        if (!installed) {
+            return;
+        }
+
+        try {
+            putBoolean.invoke(unsafe, owner, offset, value);
+            log(Log.INFO, FIELD_NAME + " = " + read());
+        } catch (Throwable t) {
+            log(Log.WARN, "write " + FIELD_NAME + " failed", t);
+        }
+    }
+
+    private static Object read() {
+        try {
+            return owner.getDeclaredField(FIELD_NAME).getBoolean(null);
+        } catch (Throwable t) {
+            return "unknown";
+        }
+    }
+
+    private static void log(int priority, String message) {
+        log(priority, message, null);
+    }
+
+    private static void log(int priority, String message, Throwable t) {
+        XposedModule m = module;
+
+        if (m == null) {
+            return;
+        }
+
+        if (t == null) {
+            m.log(priority, TAG, message);
+        } else {
+            m.log(priority, TAG, message, t);
+        }
     }
 }
