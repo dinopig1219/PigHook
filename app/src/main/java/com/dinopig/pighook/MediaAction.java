@@ -154,20 +154,12 @@ final class MediaAction {
             }
 
             try {
-                Object value = field.get(target);
-                int before = value instanceof Collection ? ((Collection<?>) value).size() : -1;
+                int before = readSize(field, target);
 
-                if (value instanceof Collection) {
-                    ((Collection<?>) value).clear();
-                } else {
-                    field.set(target, new ArrayList<>());
-                }
-
-                int after = readSize(field, target);
+                field.set(target, new ArrayList<>());
 
                 cleared++;
-                detail.append(field.getName()).append('(').append(before)
-                        .append("->").append(after).append(") ");
+                detail.append(field.getName()).append('(').append(before).append(") ");
             } catch (Throwable t) {
                 module.log(Log.WARN, TAG, "clear " + field.getName() + " failed", t);
             }
