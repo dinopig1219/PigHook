@@ -6,7 +6,6 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collection;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -131,15 +130,6 @@ final class MediaAction {
         }
     }
 
-    private static int readSize(Field field, Object target) {
-        try {
-            Object value = field.get(target);
-            return value instanceof Collection ? ((Collection<?>) value).size() : -1;
-        } catch (Throwable ignored) {
-            return -1;
-        }
-    }
-
     private static void clear(
             XposedModule module,
             FeatureSwitches features,
@@ -151,7 +141,6 @@ final class MediaAction {
         }
 
         int cleared = 0;
-        StringBuilder detail = new StringBuilder();
 
         for (Field field : fields) {
             if (field == null) {
@@ -159,12 +148,8 @@ final class MediaAction {
             }
 
             try {
-                int before = readSize(field, target);
-
                 field.set(target, new ArrayList<>());
-
                 cleared++;
-                detail.append(field.getName()).append('(').append(before).append(") ");
             } catch (Throwable t) {
                 log(module, Log.WARN, "clear " + field.getName() + " failed", t);
             }
@@ -173,7 +158,7 @@ final class MediaAction {
         if (cleared > 0 && !reported) {
             reported = true;
             log(module, Log.INFO, "cleared " + cleared + " lists in "
-                    + target.getClass().getName() + ": " + detail.toString().trim());
+                    + target.getClass().getName());
         }
     }
 
