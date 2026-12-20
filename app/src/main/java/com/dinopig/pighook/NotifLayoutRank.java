@@ -7,10 +7,7 @@ import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.util.Collections;
 import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.XposedModule;
@@ -23,16 +20,26 @@ final class NotifLayoutRank {
 
     private static final String N = "com.android.systemui.statusbar.notification.";
 
+    private static final String COMPARATOR =
+            N + "collection.legacy.NotificationRankingManagerInjectorImplKt$miuiRankingComparator$1";
+
     private static final String KEY_TAIL = "miui.showAtTail";
 
     private static final String KEY_WARNING = "miui.systemWarnings";
 
-    private static final Map<Object, int[]> RANKS =
-            Collections.synchronizedMap(new WeakHashMap<Object, int[]>());
-
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
 
     private static final Map<String, Field> FIELDS = new ConcurrentHashMap<>();
+
+    private static Method asListEntry;
+
+    private static Method getRepresentativeEntry;
+
+    private static Field mSbn;
+
+    private static Field mIsFocusNotification;
+
+    private static Field mIsSystemApp;
 
     private NotifLayoutRank() {
     }
@@ -42,208 +49,115 @@ final class NotifLayoutRank {
             return;
         }
 
-        try {
-            hookSectioner(module, classLoader, features);
-        } catch (Throwable t) {
-            module.log(Log.WARN, TAG, NAME + "hook notification sectioner failed", t);
-        }
+        asListEntry = findMethod(
+                findClass(classLoader, N + "collection.PipelineEntry"),
+                "asListEntry"
+        );
+        getRepresentativeEntry = findMethod(
+                findClass(classLoader, N + "collection.ListEntry"),
+                "getRepresentativeEntry"
+        );
+        mSbn = findField(
+                findClass(classLoader, N + "collection.NotificationEntry"),
+                "mSbn"
+        );
+        mIsFocusNotification = findField(
+                findClass(classLoader, N + "ExpandedNotification"),
+                "mIsFocusNotification"
+        );
+        mIsSystemApp = findField(
+                findClass(classLoader, N + "ExpandedNotification"),
+                "mIsSystemApp"
+        );
 
-        try {
-            hookComparator(module, classLoader, features);
-        } catch (Throwable t) {
-            module.log(Log.WARN, TAG, NAME + "hook notification comparator failed", t);
-        }
-    }
-
-    private static void hookSectioner(
-            XposedModule module,
-            ClassLoader classLoader,
-            FeatureSwitches features
-    ) {
-        Class<?> sectioner = findClass(classLoader,
-                N + "collection.coordinator.ConversationCoordinator$peopleAlertingSectioner$1");
-
-        Class<?> coordinator = findClass(classLoader,
-                N + "collection.coordinator.ConversationCoordinator");
-
-        if (sectioner == null || coordinator == null) {
-            module.log(Log.WARN, TAG, NAME + "notification sectioner classes not found");
-            return;
-        }
-
-        Field typeField = findIntField(sectioner);
-        Field coordinatorField = findFieldOfType(sectioner, coordinator);
-        Method peopleType = findMethod(coordinator, "getPeopleType", 1);
-
-        if (typeField == null || coordinatorField == null || peopleType == null) {
-            module.log(Log.WARN, TAG, NAME + "notification sectioner fields not found");
-            return;
-        }
-
-        int hooked = 0;
-
-        for (Method method : sectioner.getDeclaredMethods()) {
-            if (!"isInSection".equals(method.getName())) {
-                continue;
-            }
-
-            try {
-                module.hook(method).intercept(chain -> {
-                    Object result = chain.proceed();
-
-                    if (!features.isPinnedEnabled()
-                            || features.getPinnedOrder().isEmpty()
-                            || !Boolean.TRUE.equals(result)
-                            || chain.getArgs().isEmpty()) {
-                        return result;
-                    }
-
-                    Object entry = chain.getArg(0);
-
-                    if (entry == null) {
-                        return result;
-                    }
-
-                    try {
-                        Object owner = coordinatorField.get(chain.getThisObject());
-                        int priority = typeField.getInt(chain.getThisObject()) == 1 ? 1 : 2;
-                        int people = 0;
-
-                        if (owner != null) {
-                            Object value = peopleType.invoke(owner, entry);
-
-                            if (value instanceof Integer) {
-                                people = (Integer) value;
-                            }
-                        }
-
-                        RANKS.put(entry, new int[]{priority, people});
-                    } catch (Throwable t) {
-                        module.log(Log.WARN, TAG, NAME + "tag notification entry failed", t);
-                    }
-
-                    return Boolean.FALSE;
-                });
-
-                hooked++;
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG, NAME + "hook " + method.getName() + " failed", t);
-            }
-        }
-
-        module.log(Log.INFO, TAG, NAME + "hooked " + hooked
-                + " conversation section checks in " + sectioner.getName());
-    }
-
-    private static void hookComparator(
-            XposedModule module,
-            ClassLoader classLoader,
-            FeatureSwitches features
-    ) {
-        Class<?> comparator = findClass(classLoader,
-                N + "collection.legacy.NotificationRankingManagerInjectorImplKt$miuiRankingComparator$1");
+        Class<?> comparator = findClass(classLoader, COMPARATOR);
 
         if (comparator == null) {
-            module.log(Log.WARN, TAG, NAME + "notification ranking comparator not found");
+            log(module, Log.WARN, "class not found: " + COMPARATOR);
             return;
         }
 
-        int hooked = 0;
+        Method compare = findCompare(comparator);
 
-        for (Method method : comparator.getDeclaredMethods()) {
-            if (!"compare".equals(method.getName())
-                    || method.getParameterTypes().length != 2) {
-                continue;
-            }
-
-            try {
-                module.hook(method).intercept(chain -> {
-                    if (!features.isPinnedEnabled() || features.getPinnedOrder().isEmpty()) {
-                        return chain.proceed();
-                    }
-
-                    try {
-                        return compare(features, chain.getArg(0), chain.getArg(1));
-                    } catch (Throwable t) {
-                        module.log(Log.WARN, TAG, NAME + "compare failed, using original", t);
-                        return chain.proceed();
-                    }
-                });
-
-                hooked++;
-            } catch (Throwable t) {
-                module.log(Log.WARN, TAG, NAME + "hook compare failed", t);
-            }
+        if (compare == null) {
+            log(module, Log.WARN, "method not found: compare in " + COMPARATOR);
+            return;
         }
 
-        module.log(Log.INFO, TAG, NAME + "hooked " + hooked
-                + " notification ranking comparators in " + comparator.getName());
+        try {
+            module.hook(compare).intercept(chain -> {
+                if (!features.isPinnedEnabled() || features.getPinnedOrder().isEmpty()) {
+                    return chain.proceed();
+                }
+
+                try {
+                    return compare(features, chain.getArg(0), chain.getArg(1));
+                } catch (Throwable t) {
+                    log(module, Log.WARN, "compare failed, using original", t);
+                    return chain.proceed();
+                }
+            });
+
+            log(module, Log.INFO, "hooked " + COMPARATOR + ".compare");
+        } catch (Throwable t) {
+            log(module, Log.WARN, "hook compare failed", t);
+        }
     }
 
     private static int compare(FeatureSwitches features, Object first, Object second) {
-        Object one = sbnOf(first);
-        Object two = sbnOf(second);
+        Object notification1 = sbnOf(first);
+        Object notification2 = sbnOf(second);
 
-        boolean tail1 = extraBoolean(one, KEY_TAIL);
-        boolean tail2 = extraBoolean(two, KEY_TAIL);
-        boolean warn1 = isSystemWarning(one);
-        boolean warn2 = isSystemWarning(two);
-        boolean focus1 = isFocus(one);
-        boolean focus2 = isFocus(two);
-        int conversation1 = conversationRank(first, one);
-        int conversation2 = conversationRank(second, two);
-        int pin1 = conversation1 == 0 ? pinnedPriority(features, one) : Integer.MAX_VALUE;
-        int pin2 = conversation2 == 0 ? pinnedPriority(features, two) : Integer.MAX_VALUE;
+        boolean tail1 = extraBoolean(notification1, KEY_TAIL);
+        boolean tail2 = extraBoolean(notification2, KEY_TAIL);
+        boolean warning1 = isSystemWarning(notification1);
+        boolean warning2 = isSystemWarning(notification2);
+        boolean focus1 = isFocusNotification(notification1);
+        boolean focus2 = isFocusNotification(notification2);
+        int priority1 = pinnedAppPriority(features, notification1);
+        int priority2 = pinnedAppPriority(features, notification2);
 
         if (tail1 != tail2) {
             return tail2 ? -1 : 1;
         }
 
-        if (warn1 != warn2) {
-            return warn1 ? -1 : 1;
+        if (warning1 != warning2) {
+            return warning1 ? -1 : 1;
         }
 
         if (focus1 != focus2) {
             return focus1 ? -1 : 1;
         }
 
-        if (conversation1 != conversation2) {
-            return conversation1 > conversation2 ? -1 : 1;
-        }
-
-        if (pin1 != pin2) {
-            return pin1 < pin2 ? -1 : 1;
+        if (priority1 != priority2) {
+            return priority1 < priority2 ? -1 : 1;
         }
 
         return 0;
     }
 
     private static Object sbnOf(Object entry) {
-        if (entry == null) {
+        if (entry == null || asListEntry == null || getRepresentativeEntry == null || mSbn == null) {
             return null;
         }
 
         try {
-            Method method = findMethod(entry.getClass(), "getRepresentativeEntry", 0);
+            Object listEntry = asListEntry.invoke(entry);
 
-            if (method == null) {
+            if (listEntry == null) {
                 return null;
             }
 
-            Object representative = method.invoke(entry);
+            Object notificationEntry = getRepresentativeEntry.invoke(listEntry);
 
-            if (representative == null) {
+            if (notificationEntry == null) {
                 return null;
             }
 
-            Field field = findField(representative.getClass(), "mSbn");
+            Object value = mSbn.get(notificationEntry);
 
-            if (field == null) {
-                return null;
-            }
-
-            return field.get(representative);
-        } catch (Throwable t) {
+            return value instanceof StatusBarNotification ? value : null;
+        } catch (Throwable ignored) {
             return null;
         }
     }
@@ -265,64 +179,31 @@ final class NotifLayoutRank {
     }
 
     private static boolean isSystemWarning(Object sbn) {
-        if (!(sbn instanceof StatusBarNotification)) {
+        if (!(sbn instanceof StatusBarNotification) || mIsSystemApp == null) {
             return false;
         }
 
         try {
-            Field field = findField(sbn.getClass(), "mIsSystemApp");
-
-            return field != null && field.getBoolean(sbn) && extraBoolean(sbn, KEY_WARNING);
-        } catch (Throwable t) {
+            return Boolean.TRUE.equals(mIsSystemApp.get(sbn))
+                    && extraBoolean(sbn, KEY_WARNING);
+        } catch (Throwable ignored) {
             return false;
         }
     }
 
-    private static boolean isFocus(Object sbn) {
-        if (!(sbn instanceof StatusBarNotification)) {
+    private static boolean isFocusNotification(Object sbn) {
+        if (sbn == null || mIsFocusNotification == null) {
             return false;
         }
 
         try {
-            Field field = findField(sbn.getClass(), "mIsFocusNotification");
-
-            return field != null && field.getBoolean(sbn);
-        } catch (Throwable t) {
+            return Boolean.TRUE.equals(mIsFocusNotification.get(sbn));
+        } catch (Throwable ignored) {
             return false;
         }
     }
 
-    private static boolean isMessagingStyle(Object sbn) {
-        Bundle extras = extrasOf(sbn);
-
-        if (extras == null) {
-            return false;
-        }
-
-        return Notification.MessagingStyle.class.getName()
-                .equals(extras.getString(Notification.EXTRA_TEMPLATE));
-    }
-
-    private static int conversationRank(Object entry, Object sbn) {
-        int priority = 0;
-        int people = 0;
-
-        synchronized (RANKS) {
-            int[] values = RANKS.get(entry);
-
-            if (values != null) {
-                priority = values[0];
-                people = values[1];
-            }
-        }
-
-        int conversation = priority * 10000 + people;
-        int messaging = isMessagingStyle(sbn) ? 10000 : 0;
-
-        return Math.max(conversation, messaging);
-    }
-
-    private static int pinnedPriority(FeatureSwitches features, Object sbn) {
+    private static int pinnedAppPriority(FeatureSwitches features, Object sbn) {
         if (!features.isPinnedEnabled() || !(sbn instanceof StatusBarNotification)) {
             return Integer.MAX_VALUE;
         }
@@ -338,61 +219,22 @@ final class NotifLayoutRank {
         return priority == null ? Integer.MAX_VALUE : priority;
     }
 
-    private static Field findIntField(Class<?> type) {
-        Field fallback = null;
-
-        for (Field field : type.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())) {
-                continue;
+    private static Method findCompare(Class<?> clazz) {
+        for (Method method : clazz.getDeclaredMethods()) {
+            if ("compare".equals(method.getName())) {
+                return method;
             }
-
-            if (field.getType() != int.class) {
-                continue;
-            }
-
-            if (field.getName().equals("$r8$classId")) {
-                try {
-                    field.setAccessible(true);
-                } catch (Throwable ignored) {
-                }
-
-                return field;
-            }
-
-            if (fallback == null) {
-                fallback = field;
-            }
-        }
-
-        if (fallback != null) {
-            try {
-                fallback.setAccessible(true);
-            } catch (Throwable ignored) {
-            }
-        }
-
-        return fallback;
-    }
-
-    private static Field findFieldOfType(Class<?> type, Class<?> wanted) {
-        for (Field field : type.getDeclaredFields()) {
-            if (field.getType() != wanted) {
-                continue;
-            }
-
-            try {
-                field.setAccessible(true);
-            } catch (Throwable ignored) {
-            }
-
-            return field;
         }
 
         return null;
     }
 
-    private static Method findMethod(Class<?> type, String name, int parameters) {
-        String key = type.getName() + "#" + name + "/" + parameters;
+    private static Method findMethod(Class<?> type, String name) {
+        if (type == null) {
+            return null;
+        }
+
+        String key = type.getName() + "#" + name;
         Method cached = METHODS.get(key);
 
         if (cached != null) {
@@ -403,8 +245,7 @@ final class NotifLayoutRank {
              parent != null && parent != Object.class;
              parent = parent.getSuperclass()) {
             for (Method method : parent.getDeclaredMethods()) {
-                if (!name.equals(method.getName())
-                        || method.getParameterTypes().length != parameters) {
+                if (!name.equals(method.getName())) {
                     continue;
                 }
 
@@ -423,6 +264,10 @@ final class NotifLayoutRank {
     }
 
     private static Field findField(Class<?> type, String name) {
+        if (type == null) {
+            return null;
+        }
+
         String key = type.getName() + "#" + name;
         Field cached = FIELDS.get(key);
 
@@ -457,6 +302,18 @@ final class NotifLayoutRank {
             return Class.forName(name, false, classLoader);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static void log(XposedModule module, int priority, String message) {
+        log(module, priority, message, null);
+    }
+
+    private static void log(XposedModule module, int priority, String message, Throwable t) {
+        if (t == null) {
+            module.log(priority, TAG, NAME + message);
+        } else {
+            module.log(priority, TAG, NAME + message, t);
         }
     }
 }
