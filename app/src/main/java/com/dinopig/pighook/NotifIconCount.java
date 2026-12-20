@@ -1,16 +1,13 @@
 package com.dinopig.pighook;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -23,17 +20,21 @@ final class NotifIconCount {
 
     private static final String LAMBDA_CLASS = OBSERVER_CLASS + "$maxIconFlow$1";
 
-    private static final String FIELD_FLOW = "maxIconFlow";
+    private static final String FIELD_REGION_FLOW = "regionFlow";
 
-    private static final String FIELD_REGION = "regionFlow";
+    private static final String METHOD_REGION_CHANGED = "onRegionChanged";
 
-    private static final String SENTINEL = "\u0000pighook";
+    private static final String TASK_TAG = "NotificationMaxNumber";
 
-    private static final List<WeakReference<Object>> observers = new CopyOnWriteArrayList<>();
+    private static final String INVALID_REGION = "invalid";
 
-    private static final Set<String> hookedClasses = ConcurrentHashMap.newKeySet();
+    private static final long HEARTBEAT_DELAY = 500L;
 
-    private static volatile boolean discovered = false;
+    private static volatile Object regionFlow;
+
+    private static volatile String region = "";
+
+    private static Handler handler;
 
     private NotifIconCount() {
     }
@@ -43,49 +44,41 @@ final class NotifIconCount {
             return;
         }
 
-        Class<?> observer = findClass(classLoader, OBSERVER_CLASS);
+        handler = new Handler(Looper.getMainLooper());
+
+        hookObserver(module, classLoader);
+        hookTransform(module, classLoader, features);
+
+        features.addListener(NotifIconCount::heartbeat);
+    }
+
+    private static void hookObserver(XposedModule module, ClassLoader classLoader) {
+        Class<?> observer = findClass(OBSERVER_CLASS, classLoader);
 
         if (observer == null) {
             module.log(Log.WARN, TAG, "class not found: " + OBSERVER_CLASS);
             return;
         }
 
-        if (findField(observer, FIELD_FLOW) == null) {
-            module.log(Log.WARN, TAG, "field not found: " + FIELD_FLOW);
+        Field field = findField(observer, FIELD_REGION_FLOW);
+
+        if (field == null) {
+            module.log(Log.WARN, TAG, "field not found: " + FIELD_REGION_FLOW);
             return;
         }
 
-        int constructors = hookConstructors(module, observer, features);
+        try {
+            field.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
 
-        int hooked = hookTransform(module, findClass(classLoader, LAMBDA_CLASS), features);
-
-        module.log(Log.INFO, TAG, "notification icon count observers: " + constructors
-                + ", transform methods: " + hooked);
-
-        features.addListener(() -> refresh(module));
-    }
-
-    private static int hookConstructors(
-            XposedModule module,
-            Class<?> observer,
-            FeatureSwitches features
-    ) {
         int hooked = 0;
 
         for (Constructor<?> constructor : observer.getDeclaredConstructors()) {
             try {
                 module.hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
-                    Object target = chain.getThisObject();
-
-                    if (target != null) {
-                        observers.add(new WeakReference<>(target));
-
-                        if (!discovered) {
-                            discover(module, features, target);
-                        }
-                    }
-
+                    captureRegionFlow(module, field, chain.getThisObject());
                     return result;
                 });
 
@@ -95,38 +88,61 @@ final class NotifIconCount {
             }
         }
 
-        return hooked;
-    }
+        Method changed = findRegionChanged(observer);
 
-    private static int hookTransform(
-            XposedModule module,
-            Class<?> lambda,
-            FeatureSwitches features
-    ) {
-        if (lambda == null) {
-            return 0;
+        if (changed != null) {
+            try {
+                module.hook(changed).intercept(chain -> {
+                    List<Object> args = chain.getArgs();
+
+                    if (!args.isEmpty() && args.get(0) instanceof String) {
+                        region = (String) args.get(0);
+                    }
+
+                    return chain.proceed();
+                });
+
+                hooked++;
+            } catch (Throwable t) {
+                module.log(Log.WARN, TAG, "hook " + METHOD_REGION_CHANGED + " failed", t);
+            }
+        } else {
+            module.log(Log.WARN, TAG, "method not found: " + METHOD_REGION_CHANGED);
         }
 
-        if (!hookedClasses.add(lambda.getName())) {
-            return 0;
+        module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
+                + " observer targets in " + OBSERVER_CLASS);
+    }
+
+    private static void hookTransform(
+            XposedModule module,
+            ClassLoader classLoader,
+            FeatureSwitches features
+    ) {
+        Class<?> lambda = findClass(LAMBDA_CLASS, classLoader);
+
+        if (lambda == null) {
+            module.log(Log.WARN, TAG, "class not found: " + LAMBDA_CLASS);
+            return;
         }
 
         int hooked = 0;
 
         for (Method method : lambda.getDeclaredMethods()) {
-            if (!isTransformMethod(method)) {
+            if (!"invoke".equals(method.getName()) || method.getParameterTypes().length < 1) {
                 continue;
             }
 
             try {
                 module.hook(method).intercept(chain -> {
-                    Object result = chain.proceed();
+                    List<Object> args = chain.getArgs();
+                    Object[] copy = args.toArray();
 
-                    if (result instanceof Integer && features.isNotifCountEnabled()) {
-                        return Integer.valueOf(features.getNotifCount());
+                    if (features.isNotifCountEnabled()) {
+                        copy[0] = features.getNotifCount();
                     }
 
-                    return result;
+                    return chain.proceed(copy);
                 });
 
                 hooked++;
@@ -135,116 +151,86 @@ final class NotifIconCount {
             }
         }
 
-        if (hooked > 0) {
-            module.log(Log.INFO, TAG, "hooked " + hooked
-                    + " max icon transform methods in " + lambda.getName());
-            discovered = true;
-        }
-
-        return hooked;
+        module.log(hooked > 0 ? Log.INFO : Log.WARN, TAG, "hooked " + hooked
+                + " max icon transform methods in " + LAMBDA_CLASS);
     }
 
-    private static boolean isTransformMethod(Method method) {
-        if (method.getParameterTypes().length < 1) {
-            return false;
-        }
-
-        String name = method.getName();
-
-        return "invoke".equals(name) || "invokeSuspend".equals(name);
-    }
-
-    private static void discover(XposedModule module, FeatureSwitches features, Object target) {
-        Object flow;
-
-        try {
-            Field field = findField(target.getClass(), FIELD_FLOW);
-            field.setAccessible(true);
-            flow = field.get(target);
-        } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "read " + FIELD_FLOW + " failed", t);
+    private static void captureRegionFlow(XposedModule module, Field field, Object target) {
+        if (target == null || regionFlow != null) {
             return;
         }
 
-        if (flow == null) {
-            return;
-        }
-
-        for (Field field : flow.getClass().getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())) {
-                continue;
-            }
-
-            if (!field.getType().getName().contains("Function")) {
-                continue;
-            }
-
-            Object transform;
-
-            try {
-                field.setAccessible(true);
-                transform = field.get(flow);
-            } catch (Throwable t) {
-                continue;
-            }
-
-            if (transform == null) {
-                continue;
-            }
-
-            hookTransform(module, transform.getClass(), features);
-        }
-    }
-
-    private static void refresh(XposedModule module) {
-        for (WeakReference<Object> reference : observers) {
-            Object target = reference.get();
-
-            if (target == null) {
-                continue;
-            }
-
-            nudge(module, target);
-        }
-    }
-
-    private static void nudge(XposedModule module, Object target) {
         try {
-            Field field = findField(target.getClass(), FIELD_REGION);
-
-            if (field == null) {
-                return;
-            }
-
-            field.setAccessible(true);
-
             Object flow = field.get(target);
 
             if (flow == null) {
                 return;
             }
 
-            Method getValue = flow.getClass().getMethod("getValue");
-            Method setValue = flow.getClass().getMethod("setValue", Object.class);
+            regionFlow = flow;
 
-            Object current = getValue.invoke(flow);
+            Object value = readValue(flow);
 
-            if (current == null) {
-                return;
+            if (value instanceof String) {
+                region = (String) value;
             }
 
-            setValue.invoke(flow, SENTINEL);
-            setValue.invoke(flow, current);
+            module.log(Log.INFO, TAG, "captured " + FIELD_REGION_FLOW
+                    + " with region " + region);
         } catch (Throwable t) {
-            module.log(Log.WARN, TAG, "refresh " + FIELD_FLOW + " failed", t);
+            module.log(Log.WARN, TAG, "read " + FIELD_REGION_FLOW + " failed", t);
         }
     }
 
-    private static Field findField(Class<?> type, String name) {
-        for (Class<?> parent = type;
-             parent != null && parent != Object.class;
-             parent = parent.getSuperclass()) {
-            for (Field field : parent.getDeclaredFields()) {
+    private static void heartbeat() {
+        Object flow = regionFlow;
+        Handler main = handler;
+
+        if (flow == null || main == null) {
+            return;
+        }
+
+        main.removeCallbacksAndMessages(TASK_TAG);
+        main.post(() -> setRegion(flow, INVALID_REGION));
+        main.postDelayed(() -> setRegion(flow, region), HEARTBEAT_DELAY);
+    }
+
+    private static void setRegion(Object flow, String value) {
+        try {
+            flow.getClass().getMethod("setValue", Object.class).invoke(flow, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Object readValue(Object flow) {
+        try {
+            return flow.getClass().getMethod("getValue").invoke(flow);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method findRegionChanged(Class<?> clazz) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!METHOD_REGION_CHANGED.equals(method.getName())) {
+                    continue;
+                }
+
+                Class<?>[] parameters = method.getParameterTypes();
+
+                if (parameters.length == 1 && parameters[0] == String.class) {
+                    return method;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static Field findField(Class<?> clazz, String name) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
                 if (name.equals(field.getName())) {
                     return field;
                 }
@@ -254,7 +240,7 @@ final class NotifIconCount {
         return null;
     }
 
-    private static Class<?> findClass(ClassLoader classLoader, String name) {
+    private static Class<?> findClass(String name, ClassLoader classLoader) {
         try {
             return Class.forName(name, false, classLoader);
         } catch (Throwable ignored) {
