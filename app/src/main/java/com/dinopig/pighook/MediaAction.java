@@ -7,7 +7,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -18,12 +17,15 @@ final class MediaAction {
     private static final String CLASS_NAME =
             "com.miui.systemui.notification.NotificationSettingsManager";
 
+    private static final String[] FIELD_NAMES = {
+            "mHiddenCustomActionsList",
+            "mHiddenCustomActionsListLocal",
+    };
+
     private static final String[] METHOD_NAMES = {
             "onCloudDataUpdated",
             "onLocalDataUsed",
     };
-
-    private static final String FIELD_KEY = "hiddencustomaction";
 
     private static volatile boolean reported = false;
 
@@ -42,13 +44,23 @@ final class MediaAction {
             return;
         }
 
+        Field[] fields = new Field[FIELD_NAMES.length];
+
+        for (int i = 0; i < FIELD_NAMES.length; i++) {
+            fields[i] = findField(clazz, FIELD_NAMES[i]);
+
+            if (fields[i] == null) {
+                module.log(Log.WARN, TAG, "media action field not found: " + FIELD_NAMES[i]);
+            }
+        }
+
         int hooked = 0;
 
         for (Constructor<?> constructor : clazz.getDeclaredConstructors()) {
             try {
                 module.hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
-                    clear(module, features, chain.getThisObject());
+                    clear(module, features, chain.getThisObject(), fields);
                     return result;
                 });
 
@@ -66,7 +78,7 @@ final class MediaAction {
             try {
                 module.hook(method).intercept(chain -> {
                     Object result = chain.proceed();
-                    clear(module, features, chain.getThisObject());
+                    clear(module, features, chain.getThisObject(), fields);
                     return result;
                 });
 
@@ -90,6 +102,22 @@ final class MediaAction {
         return false;
     }
 
+    private static Field findField(Class<?> clazz, String name) {
+        Class<?> type = clazz;
+
+        while (type != null) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (Throwable ignored) {
+                type = type.getSuperclass();
+            }
+        }
+
+        return null;
+    }
+
     private static Class<?> findClass(ClassLoader classLoader) {
         try {
             return Class.forName(CLASS_NAME, false, classLoader);
@@ -98,30 +126,36 @@ final class MediaAction {
         }
     }
 
-    private static void clear(XposedModule module, FeatureSwitches features, Object target) {
+    private static void clear(
+            XposedModule module,
+            FeatureSwitches features,
+            Object target,
+            Field[] fields
+    ) {
         if (target == null || !features.isMediaActionEnabled()) {
             return;
         }
 
         int cleared = 0;
 
-        for (Class<?> type = target.getClass();
-             type != null && type != Object.class;
-             type = type.getSuperclass()) {
-            for (Field field : type.getDeclaredFields()) {
-                if (!field.getName().toLowerCase().contains(FIELD_KEY)) {
+        for (Field field : fields) {
+            if (field == null) {
+                continue;
+            }
+
+            try {
+                Object value = field.get(target);
+
+                if (value instanceof Collection) {
+                    ((Collection<?>) value).clear();
+                    cleared++;
                     continue;
                 }
 
-                try {
-                    field.setAccessible(true);
-
-                    if (emptied(field, target, field.get(target))) {
-                        cleared++;
-                    }
-                } catch (Throwable t) {
-                    module.log(Log.WARN, TAG, "clear " + field.getName() + " failed", t);
-                }
+                field.set(target, new ArrayList<>());
+                cleared++;
+            } catch (Throwable t) {
+                module.log(Log.WARN, TAG, "clear " + field.getName() + " failed", t);
             }
         }
 
@@ -130,41 +164,5 @@ final class MediaAction {
             module.log(Log.INFO, TAG, "cleared " + cleared
                     + " hidden custom action lists in " + target.getClass().getName());
         }
-    }
-
-    private static boolean emptied(Field field, Object target, Object value) throws Exception {
-        if (value instanceof Collection) {
-            try {
-                ((Collection<?>) value).clear();
-                return true;
-            } catch (UnsupportedOperationException ignored) {
-            }
-        }
-
-        Object empty = emptyCollection(field.getType());
-
-        if (empty == null) {
-            return false;
-        }
-
-        field.set(target, empty);
-
-        return true;
-    }
-
-    private static Object emptyCollection(Class<?> type) {
-        if (java.util.Set.class.isAssignableFrom(type)) {
-            return new HashSet<>();
-        }
-
-        if (java.util.List.class.isAssignableFrom(type)) {
-            return new ArrayList<>();
-        }
-
-        if (Collection.class.isAssignableFrom(type)) {
-            return new ArrayList<>();
-        }
-
-        return null;
     }
 }
