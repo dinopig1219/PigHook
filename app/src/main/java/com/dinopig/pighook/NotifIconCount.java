@@ -9,6 +9,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 
+import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
 
 final class NotifIconCount {
@@ -36,22 +37,62 @@ final class NotifIconCount {
 
     private static volatile String region = "";
 
-    private static Handler handler;
+    private static volatile Handler handler;
+
+    private static volatile XposedModule module;
+
+    private static volatile ClassLoader classLoader;
+
+    private static volatile FeatureSwitches features;
+
+    private static volatile HookHandle invokeHandle;
 
     private NotifIconCount() {
     }
 
-    static void install(XposedModule module, ClassLoader classLoader, FeatureSwitches features) {
-        if (classLoader == null) {
+    static void install(XposedModule xposedModule, ClassLoader loader, FeatureSwitches switches) {
+        if (loader == null) {
             return;
         }
 
+        module = xposedModule;
+        classLoader = loader;
+        features = switches;
+
         handler = new Handler(Looper.getMainLooper());
 
-        hookObserver(module, classLoader);
-        hookTransform(module, classLoader, features);
+        hookObserver(xposedModule, loader);
 
-        features.addListener(NotifIconCount::heartbeat);
+        switches.addListener(NotifIconCount::sync);
+
+        sync();
+    }
+
+    private static synchronized void sync() {
+        FeatureSwitches switches = features;
+
+        if (switches == null) {
+            return;
+        }
+
+        if (switches.isNotifCountEnabled()) {
+            if (invokeHandle == null) {
+                invokeHandle = hookTransform(module, classLoader, switches);
+            }
+
+            heartbeat();
+        } else {
+            if (invokeHandle != null) {
+                try {
+                    invokeHandle.unhook();
+                } catch (Throwable ignored) {
+                }
+
+                invokeHandle = null;
+            }
+
+            heartbeat();
+        }
     }
 
     static void reset() {
@@ -66,6 +107,7 @@ final class NotifIconCount {
             }
         }
 
+        invokeHandle = null;
         regionFlow = null;
         region = "";
     }
@@ -130,7 +172,7 @@ final class NotifIconCount {
         }
     }
 
-    private static void hookTransform(
+    private static HookHandle hookTransform(
             XposedModule module,
             ClassLoader classLoader,
             FeatureSwitches features
@@ -139,31 +181,32 @@ final class NotifIconCount {
 
         if (lambda == null) {
             log(module, Log.WARN, "class not found: " + LAMBDA_CLASS);
-            return;
+            return null;
         }
 
         Method target = findInvoke(lambda);
 
         if (target == null) {
             log(module, Log.WARN, "method not found: invoke in " + LAMBDA_CLASS);
-            return;
+            return null;
         }
 
         try {
-            module.hook(target).intercept(chain -> {
+            HookHandle handle = module.hook(target).intercept(chain -> {
                 List<Object> args = chain.getArgs();
                 Object[] copy = args.toArray();
 
-                if (features.isNotifCountEnabled()) {
-                    copy[0] = features.getNotifCount();
-                }
+                copy[0] = features.getNotifCount();
 
                 return chain.proceed(copy);
             });
 
             log(module, Log.INFO, "hooked " + LAMBDA_CLASS + ".invoke");
+
+            return handle;
         } catch (Throwable t) {
             log(module, Log.WARN, "hook " + LAMBDA_CLASS + ".invoke failed", t);
+            return null;
         }
     }
 

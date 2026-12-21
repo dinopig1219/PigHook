@@ -7,9 +7,12 @@ import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
 
 final class NotifLayoutRank {
@@ -31,6 +34,8 @@ final class NotifLayoutRank {
 
     private static final Map<String, Field> FIELDS = new ConcurrentHashMap<>();
 
+    private static final List<HookHandle> HANDLES = new ArrayList<>();
+
     private static Method asListEntry;
 
     private static Method getRepresentativeEntry;
@@ -41,66 +46,104 @@ final class NotifLayoutRank {
 
     private static Field mIsSystemApp;
 
+    private static volatile XposedModule module;
+
+    private static volatile ClassLoader classLoader;
+
+    private static volatile FeatureSwitches features;
+
     private NotifLayoutRank() {
     }
 
-    static void install(XposedModule module, ClassLoader classLoader, FeatureSwitches features) {
-        if (classLoader == null) {
+    static void install(XposedModule xposedModule, ClassLoader loader, FeatureSwitches switches) {
+        module = xposedModule;
+        classLoader = loader;
+        features = switches;
+
+        switches.addListener(NotifLayoutRank::sync);
+
+        sync();
+    }
+
+    private static synchronized void sync() {
+        FeatureSwitches switches = features;
+
+        if (switches == null) {
+            return;
+        }
+
+        if (switches.isPinnedEnabled()) {
+            if (HANDLES.isEmpty()) {
+                hook();
+            }
+        } else {
+            for (HookHandle handle : HANDLES) {
+                try {
+                    handle.unhook();
+                } catch (Throwable ignored) {
+                }
+            }
+
+            HANDLES.clear();
+        }
+    }
+
+    private static void hook() {
+        XposedModule m = module;
+        ClassLoader loader = classLoader;
+
+        if (m == null || loader == null) {
             return;
         }
 
         asListEntry = findMethod(
-                findClass(classLoader, N + "collection.PipelineEntry"),
+                findClass(loader, N + "collection.PipelineEntry"),
                 "asListEntry"
         );
         getRepresentativeEntry = findMethod(
-                findClass(classLoader, N + "collection.ListEntry"),
+                findClass(loader, N + "collection.ListEntry"),
                 "getRepresentativeEntry"
         );
         mSbn = findField(
-                findClass(classLoader, N + "collection.NotificationEntry"),
+                findClass(loader, N + "collection.NotificationEntry"),
                 "mSbn"
         );
         mIsFocusNotification = findField(
-                findClass(classLoader, N + "ExpandedNotification"),
+                findClass(loader, N + "ExpandedNotification"),
                 "mIsFocusNotification"
         );
         mIsSystemApp = findField(
-                findClass(classLoader, N + "ExpandedNotification"),
+                findClass(loader, N + "ExpandedNotification"),
                 "mIsSystemApp"
         );
 
-        Class<?> comparator = findClass(classLoader, COMPARATOR);
+        Class<?> comparator = findClass(loader, COMPARATOR);
 
         if (comparator == null) {
-            log(module, Log.WARN, "class not found: " + COMPARATOR);
+            log(m, Log.WARN, "class not found: " + COMPARATOR);
             return;
         }
 
         Method compare = findCompare(comparator);
 
         if (compare == null) {
-            log(module, Log.WARN, "method not found: compare in " + COMPARATOR);
+            log(m, Log.WARN, "method not found: compare in " + COMPARATOR);
             return;
         }
 
         try {
-            module.hook(compare).intercept(chain -> {
-                if (!features.isPinnedEnabled() || features.getPinnedOrder().isEmpty()) {
-                    return chain.proceed();
-                }
-
+            HANDLES.add(m.hook(compare).intercept(chain -> {
                 try {
                     return compare(features, chain.getArg(0), chain.getArg(1));
                 } catch (Throwable t) {
-                    log(module, Log.WARN, "compare failed, using original", t);
+                    log(m, Log.WARN, "compare failed, using original", t);
                     return chain.proceed();
                 }
-            });
+            }));
 
-            log(module, Log.INFO, "hooked " + COMPARATOR + ".compare");
+            log(m, Log.INFO, "hooked " + COMPARATOR + ".compare");
         } catch (Throwable t) {
-            log(module, Log.WARN, "hook compare failed", t);
+            log(m, Log.WARN, "hook compare failed", t);
         }
     }
 
@@ -204,7 +247,7 @@ final class NotifLayoutRank {
     }
 
     private static int pinnedAppPriority(FeatureSwitches features, Object sbn) {
-        if (!features.isPinnedEnabled() || !(sbn instanceof StatusBarNotification)) {
+        if (!(sbn instanceof StatusBarNotification)) {
             return Integer.MAX_VALUE;
         }
 

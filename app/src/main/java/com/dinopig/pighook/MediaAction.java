@@ -6,7 +6,9 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.List;
 
+import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
 
 final class MediaAction {
@@ -28,20 +30,64 @@ final class MediaAction {
             "onLocalDataUsed",
     };
 
+    private static final List<HookHandle> HANDLES = new ArrayList<>();
+
+    private static volatile XposedModule module;
+
+    private static volatile ClassLoader classLoader;
+
+    private static volatile FeatureSwitches features;
+
     private static volatile boolean reported = false;
 
     private MediaAction() {
     }
 
-    static void install(XposedModule module, ClassLoader classLoader, FeatureSwitches features) {
-        if (classLoader == null) {
+    static void install(XposedModule xposedModule, ClassLoader loader, FeatureSwitches switches) {
+        module = xposedModule;
+        classLoader = loader;
+        features = switches;
+
+        switches.addListener(MediaAction::sync);
+
+        sync();
+    }
+
+    private static synchronized void sync() {
+        FeatureSwitches switches = features;
+
+        if (switches == null) {
             return;
         }
 
-        Class<?> clazz = findClass(classLoader);
+        if (switches.isMediaActionEnabled()) {
+            if (HANDLES.isEmpty()) {
+                hook();
+            }
+        } else {
+            for (HookHandle handle : HANDLES) {
+                try {
+                    handle.unhook();
+                } catch (Throwable ignored) {
+                }
+            }
+
+            HANDLES.clear();
+        }
+    }
+
+    private static void hook() {
+        XposedModule m = module;
+        ClassLoader loader = classLoader;
+
+        if (m == null || loader == null) {
+            return;
+        }
+
+        Class<?> clazz = findClass(loader);
 
         if (clazz == null) {
-            log(module, Log.WARN, "class not found: " + CLASS_NAME);
+            log(m, Log.WARN, "class not found: " + CLASS_NAME);
             return;
         }
 
@@ -51,25 +97,21 @@ final class MediaAction {
             fields[i] = findField(clazz, FIELD_NAMES[i]);
 
             if (fields[i] == null) {
-                log(module, Log.WARN, "field not found: " + FIELD_NAMES[i]);
+                log(m, Log.WARN, "field not found: " + FIELD_NAMES[i]);
             }
         }
-
-        int hooked = 0;
 
         Constructor<?>[] constructors = clazz.getDeclaredConstructors();
 
         if (constructors.length > 0) {
             try {
-                module.hook(constructors[0]).intercept(chain -> {
+                HANDLES.add(m.hook(constructors[0]).intercept(chain -> {
                     Object result = chain.proceed();
-                    clear(module, features, chain.getThisObject(), fields);
+                    clear(m, chain.getThisObject(), fields);
                     return result;
-                });
-
-                hooked++;
+                }));
             } catch (Throwable t) {
-                log(module, Log.WARN, "hook constructor failed", t);
+                log(m, Log.WARN, "hook constructor failed", t);
             }
         }
 
@@ -77,24 +119,22 @@ final class MediaAction {
             Method method = findMethod(clazz, methodName);
 
             if (method == null) {
-                log(module, Log.WARN, "method not found: " + methodName);
+                log(m, Log.WARN, "method not found: " + methodName);
                 continue;
             }
 
             try {
-                module.hook(method).intercept(chain -> {
+                HANDLES.add(m.hook(method).intercept(chain -> {
                     Object result = chain.proceed();
-                    clear(module, features, chain.getThisObject(), fields);
+                    clear(m, chain.getThisObject(), fields);
                     return result;
-                });
-
-                hooked++;
+                }));
             } catch (Throwable t) {
-                log(module, Log.WARN, "hook " + methodName + " failed", t);
+                log(m, Log.WARN, "hook " + methodName + " failed", t);
             }
         }
 
-        log(module, Log.INFO, "hooked " + hooked + " targets in " + CLASS_NAME);
+        log(m, Log.INFO, "hooked " + HANDLES.size() + " targets in " + CLASS_NAME);
     }
 
     private static Method findMethod(Class<?> clazz, String name) {
@@ -130,13 +170,8 @@ final class MediaAction {
         }
     }
 
-    private static void clear(
-            XposedModule module,
-            FeatureSwitches features,
-            Object target,
-            Field[] fields
-    ) {
-        if (target == null || !features.isMediaActionEnabled()) {
+    private static void clear(XposedModule m, Object target, Field[] fields) {
+        if (target == null) {
             return;
         }
 
@@ -151,13 +186,13 @@ final class MediaAction {
                 field.set(target, new ArrayList<>());
                 cleared++;
             } catch (Throwable t) {
-                log(module, Log.WARN, "clear " + field.getName() + " failed", t);
+                log(m, Log.WARN, "clear " + field.getName() + " failed", t);
             }
         }
 
         if (cleared > 0 && !reported) {
             reported = true;
-            log(module, Log.INFO, "cleared " + cleared + " lists in "
+            log(m, Log.INFO, "cleared " + cleared + " lists in "
                     + target.getClass().getName());
         }
     }

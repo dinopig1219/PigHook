@@ -6,7 +6,10 @@ import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
+import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
 
 final class SuppressFold {
@@ -31,56 +34,90 @@ final class SuppressFold {
             },
     };
 
+    private static final List<HookHandle> HANDLES = new ArrayList<>();
+
+    private static volatile XposedModule module;
+
+    private static volatile ClassLoader classLoader;
+
+    private static volatile FeatureSwitches features;
+
     private SuppressFold() {
     }
 
-    static void install(XposedModule module, ClassLoader classLoader, FeatureSwitches features) {
-        if (classLoader == null) {
+    static void install(XposedModule xposedModule, ClassLoader loader, FeatureSwitches switches) {
+        module = xposedModule;
+        classLoader = loader;
+        features = switches;
+
+        switches.addListener(SuppressFold::sync);
+
+        sync();
+    }
+
+    private static synchronized void sync() {
+        FeatureSwitches switches = features;
+
+        if (switches == null) {
+            return;
+        }
+
+        if (switches.isSuppressFoldEnabled()) {
+            if (HANDLES.isEmpty()) {
+                hook();
+            }
+        } else {
+            for (HookHandle handle : HANDLES) {
+                try {
+                    handle.unhook();
+                } catch (Throwable ignored) {
+                }
+            }
+
+            HANDLES.clear();
+        }
+    }
+
+    private static void hook() {
+        XposedModule m = module;
+        ClassLoader loader = classLoader;
+
+        if (m == null || loader == null) {
             return;
         }
 
         for (String[] target : TARGETS) {
-            Class<?> clazz = findClass(target[0], classLoader);
+            Class<?> clazz = findClass(target[0], loader);
 
             if (clazz == null) {
-                log(module, Log.WARN, "class not found: " + target[0]);
+                log(m, Log.WARN, "class not found: " + target[0]);
                 continue;
             }
 
             Method method = findBooleanMethod(clazz, target[1]);
 
             if (method == null) {
-                log(module, Log.WARN, "method not found: " + target[0] + "#" + target[1]);
+                log(m, Log.WARN, "method not found: " + target[0] + "#" + target[1]);
                 continue;
             }
 
             try {
-                module.hook(method).intercept(chain -> {
-                    if (features.isSuppressFoldEnabled()) {
-                        return Boolean.TRUE;
-                    }
+                HANDLES.add(m.hook(method).intercept(chain -> Boolean.TRUE));
 
-                    return chain.proceed();
-                });
-
-                log(module, Log.INFO, "hooked " + target[0] + "#" + target[1]);
+                log(m, Log.INFO, "hooked " + target[0] + "#" + target[1]);
             } catch (Throwable t) {
-                log(module, Log.WARN, "hook " + target[0] + "#" + target[1] + " failed", t);
+                log(m, Log.WARN, "hook " + target[0] + "#" + target[1] + " failed", t);
             }
         }
 
-        hookFoldCoordinator(module, classLoader, features);
+        hookFoldCoordinator(m, loader);
     }
 
-    private static void hookFoldCoordinator(
-            XposedModule module,
-            ClassLoader classLoader,
-            FeatureSwitches features
-    ) {
-        Class<?> clazz = findClass(CLS_FOLD_COORDINATOR, classLoader);
+    private static void hookFoldCoordinator(XposedModule m, ClassLoader loader) {
+        Class<?> clazz = findClass(CLS_FOLD_COORDINATOR, loader);
 
         if (clazz == null) {
-            log(module, Log.WARN, "class not found: " + CLS_FOLD_COORDINATOR);
+            log(m, Log.WARN, "class not found: " + CLS_FOLD_COORDINATOR);
             return;
         }
 
@@ -88,7 +125,7 @@ final class SuppressFold {
         Method attach = findMethod(clazz, "attach");
 
         if (contextField == null || attach == null) {
-            log(module, Log.WARN, "needs "
+            log(m, Log.WARN, "needs "
                     + (contextField == null ? "field context " : "")
                     + (attach == null ? "method attach " : "")
                     + "in " + CLS_FOLD_COORDINATOR);
@@ -101,21 +138,18 @@ final class SuppressFold {
         }
 
         try {
-            module.hook(attach).intercept(chain -> {
-                if (features.isSuppressFoldEnabled()) {
-                    cancelFolded(module, chain.getThisObject(), contextField);
-                }
-
+            HANDLES.add(m.hook(attach).intercept(chain -> {
+                cancelFolded(m, chain.getThisObject(), contextField);
                 return chain.proceed();
-            });
+            }));
 
-            log(module, Log.INFO, "hooked " + CLS_FOLD_COORDINATOR + ".attach");
+            log(m, Log.INFO, "hooked " + CLS_FOLD_COORDINATOR + ".attach");
         } catch (Throwable t) {
-            log(module, Log.WARN, "hook " + CLS_FOLD_COORDINATOR + ".attach failed", t);
+            log(m, Log.WARN, "hook " + CLS_FOLD_COORDINATOR + ".attach failed", t);
         }
     }
 
-    private static void cancelFolded(XposedModule module, Object self, Field contextField) {
+    private static void cancelFolded(XposedModule m, Object self, Field contextField) {
         try {
             Object context = contextField.get(self);
 
@@ -131,9 +165,9 @@ final class SuppressFold {
             }
 
             manager.cancel(ENTRANCE_TAG, ENTRANCE_TAG.hashCode());
-            log(module, Log.INFO, "cancelled " + ENTRANCE_TAG);
+            log(m, Log.INFO, "cancelled " + ENTRANCE_TAG);
         } catch (Throwable t) {
-            log(module, Log.WARN, "cancel " + ENTRANCE_TAG + " failed", t);
+            log(m, Log.WARN, "cancel " + ENTRANCE_TAG + " failed", t);
         }
     }
 

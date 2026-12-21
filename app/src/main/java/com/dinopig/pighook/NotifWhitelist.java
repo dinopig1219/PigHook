@@ -2,11 +2,9 @@ package com.dinopig.pighook;
 
 import android.util.Log;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import dalvik.system.BaseDexClassLoader;
 import io.github.libxposed.api.XposedModule;
 
 final class NotifWhitelist {
@@ -24,7 +22,7 @@ final class NotifWhitelist {
 
     private static volatile FeatureSwitches features;
 
-    private static volatile boolean installed = false;
+    private static volatile boolean prepared = false;
 
     private static volatile Class<?> owner;
 
@@ -36,6 +34,8 @@ final class NotifWhitelist {
 
     private static volatile boolean original = true;
 
+    private static volatile boolean applied = false;
+
     private NotifWhitelist() {
     }
 
@@ -43,54 +43,21 @@ final class NotifWhitelist {
         module = xposedModule;
         features = switches;
 
-        tryHook(classLoader);
+        prepare(classLoader);
 
-        if (!installed) {
-            hookClassLoaderConstructors();
-        }
+        switches.addListener(NotifWhitelist::sync);
+
+        sync();
     }
 
-    private static void hookClassLoaderConstructors() {
-        try {
-            for (Constructor<?> constructor : BaseDexClassLoader.class.getDeclaredConstructors()) {
-                module.hook(constructor).intercept(chain -> {
-                    Object result = chain.proceed();
-                    Object self = chain.getThisObject();
-
-                    if (!installed && self instanceof ClassLoader) {
-                        tryHook((ClassLoader) self);
-                    }
-
-                    return result;
-                });
-            }
-        } catch (Throwable t) {
-            log(Log.WARN, "hook classloader constructors failed", t);
-        }
-    }
-
-    private static void tryHook(ClassLoader classLoader) {
-        if (installed || classLoader == null) {
+    private static synchronized void prepare(ClassLoader classLoader) {
+        if (prepared || classLoader == null) {
             return;
         }
 
         Class<?> clazz = findClass(classLoader);
 
-        if (clazz != null) {
-            register(clazz);
-        }
-    }
-
-    private static Class<?> findClass(ClassLoader classLoader) {
-        try {
-            return Class.forName(CLASS_NAME, true, classLoader);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static synchronized void register(Class<?> clazz) {
-        if (installed) {
+        if (clazz == null) {
             return;
         }
 
@@ -119,7 +86,7 @@ final class NotifWhitelist {
             original = target.getBoolean(null);
             offset = targetOffset;
             owner = clazz;
-            installed = true;
+            prepared = true;
         } catch (Throwable t) {
             log(Log.WARN, "cannot prepare " + FIELD_NAME, t);
             return;
@@ -127,27 +94,34 @@ final class NotifWhitelist {
 
         log(Log.INFO, "watching " + clazz.getName() + "." + FIELD_NAME
                 + " (original " + original + ", offset " + offset + ")");
-
-        if (features != null) {
-            features.addListener(NotifWhitelist::applyState);
-        }
-
-        applyState();
     }
 
-    private static void applyState() {
+    private static synchronized void sync() {
         FeatureSwitches switches = features;
-        boolean value = original;
 
-        if (switches != null && switches.isNotifWhitelistEnabled()) {
-            value = false;
+        if (!prepared || switches == null) {
+            return;
         }
 
-        write(value);
+        if (switches.isNotifWhitelistEnabled()) {
+            write(false);
+            applied = true;
+        } else if (applied) {
+            write(original);
+            applied = false;
+        }
+    }
+
+    private static Class<?> findClass(ClassLoader classLoader) {
+        try {
+            return Class.forName(CLASS_NAME, true, classLoader);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void write(boolean value) {
-        if (!installed) {
+        if (!prepared) {
             return;
         }
 
