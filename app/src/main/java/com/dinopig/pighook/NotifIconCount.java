@@ -54,6 +54,22 @@ final class NotifIconCount {
         features.addListener(NotifIconCount::heartbeat);
     }
 
+    static void reset() {
+        Handler main = handler;
+
+        handler = null;
+
+        if (main != null) {
+            try {
+                main.removeCallbacksAndMessages(null);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        regionFlow = null;
+        region = "";
+    }
+
     private static void hookObserver(XposedModule module, ClassLoader classLoader) {
         Class<?> observer = findClass(OBSERVER_CLASS, classLoader);
 
